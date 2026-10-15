@@ -1,8 +1,10 @@
 """
     PhasePoly
 
-Exact phase-polynomial / Gauss-sum simulation for monomial circuits with all
-Hadamards in the initial state-preparation layer.
+Phase-polynomial / Gauss-sum simulation for circuits built from affine basis
+permutations, supported diagonal phases, and Hadamard layers. Integer affine and
+phase data are tracked exactly; numerical amplitudes and expectations use
+`ComplexF64` and `Float64`, respectively, and are subject to floating-point error.
 
 The public API is:
 

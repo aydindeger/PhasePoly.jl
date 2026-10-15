@@ -107,8 +107,8 @@ function _normalize_gate(gate)
         return [(:Z, qs), (:X, qs), (:GP, [8])]
     end
 
-    # √T-rung (level-4) diagonal gates (CT/CTdg, CCS/CCSdg, CCCZ) are not single
-    # monomial phases; they expand into single-parity √T phases (see `_sqrtt_rung`),
+    # √T-rung (level-4) diagonal gates (CT/CTdg, CCS/CCSdg, CCCZ) are not stored
+    # directly; they expand into single-parity √T phases (see `_sqrtt_rung`),
     # which the √T-count branching handles.  CCCZ is its own inverse (dag irrelevant).
     if haskey(SQRTT_RUNG, g)
         ar = SQRTT_RUNG[g]
@@ -117,6 +117,7 @@ function _normalize_gate(gate)
         return _sqrtt_rung(qs, g === :CTdg || g === :CCSdg)
     end
 
+    haskey(ARITY, g) || error("gate $(gate[1]): unknown or unsupported gate.")
     ARITY[g] == length(qs) ||
         error("gate $(gate[1]) acts on $(ARITY[g]) qubit(s), got $(length(qs)): $qs")
     [(g, qs)]
@@ -142,7 +143,7 @@ function _split_prep(prep)
     plus = big(0)
     i = 1
     while i <= length(prep) && prep[i][1] === :H
-        plus |= ebit(prep[i][2][1])
+        plus ⊻= ebit(prep[i][2][1])
         i += 1
     end
 
@@ -176,15 +177,17 @@ function _branch_body(c, hpos, sidx)
 end
 
 """
-    simulate(psi, circuit; n = nothing, max_cccz = 4, max_ccs = 8)
-    simulate(program; n = nothing, max_cccz = 4, max_ccs = 8)
+    simulate(psi, circuit; n = nothing, max_cccz = 4, max_ccs = 8, max_h = 12, final_h = [])
+    simulate(program; kwargs...)
 
 Build the compact simulator state for `circuit` run after the state-preparation
 program `psi`.  The one-argument form is equivalent to `simulate(program, [])`.
 
-`H` is state-preparation only: all `H` gates must appear at the start of `psi`.
-All later gates must be monomial gates from the supported gate set.  `n` is the
-total number of qubits and is inferred when omitted.  The return value is accepted
+All `H` gates in `psi` must appear at its start; repeated `H` gates on a qubit
+cancel in pairs. `H` gates in `circuit` use a sum of `2^h` affine-phase branches,
+where `h` is their number, capped by `max_h`. Other gates must be from the
+supported set. `n` is the total number of qubits and is inferred when omitted.
+The return value is accepted
 by [`expect`](@ref), [`single_qubit_expectations`](@ref), and [`statevector`](@ref).
 
 `max_cccz` and `max_ccs` cap the number of `CCCZ` and `CCS`/`CCSdg` gates.  Each
@@ -240,6 +243,7 @@ function simulate(psi, circuit; n::Union{Integer,Nothing} = nothing,
     h = length(hpos)
     h <= max_h || error("circuit has $h mid-circuit H gate(s) but max_h=$max_h; the state " *
         "becomes a sum of 2^$h branches — refusing to run. Pass `max_h=$h` (or higher) to override.")
+    h < Sys.WORD_SIZE - 1 || error("2^$h Hadamard branches exceed the supported Int index range")
     branches = [_runstate(n, decor, _branch_body(c, hpos, sidx)) for sidx in 0:(1 << h) - 1]
     (n = n, plus = plus, final_h = fh, branches = branches, coeff = (1 / sqrt(2.0))^h)
 end

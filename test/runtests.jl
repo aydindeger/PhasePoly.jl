@@ -182,6 +182,40 @@ end
         @test isapprox(expect(sim, (:Y, 2)), sq.Y[2]; atol = 1e-12)   # symbol op accepted too
     end
 
+    @testset "readiness regressions: preparation, Pauli inputs, and numeric limits" begin
+        for prep in ([("H", 1), ("H", 1)],
+                     [("H", 1), ("H", 1), ("H", 1)],
+                     [("H", 1), ("H", 2), ("H", 1)])
+            sim = simulate(prep)
+            ref = dense_statevector(sim.n, full_program(prep, []))
+            @test Vector(statevector(sim)) ≈ ref
+            @test expect(sim, ("Z", 1)) ≈ dense_expect(ref, "Z" * "I"^(sim.n - 1)) atol = 1e-12
+        end
+        sim = simulate([("H", 1)])
+        @test_throws ErrorException expect(sim, [("X", 1), ("Z", 1)])
+        @test_throws ErrorException expect(sim, [("I", 1), ("X", 1)])
+        @test_throws ErrorException simulate([(:FOO, 1)])
+        @test_throws ErrorException simulate([], [("H", 1) for _ in 1:64]; max_h = 64)
+
+        spread = simulate([("H", q) for q in 1:4]; final_h = 1:4)
+        @test_throws ErrorException amplitude(spread, 0; max_terms = 8)
+        @test amplitude(spread, 0; max_terms = 16) ≈ 1 atol = 1e-12
+        @test_throws ErrorException amplitude(spread, 0; max_terms = 0)
+        huge = simulate([("H", q) for q in 1:64]; final_h = 1:64)
+        @test_throws ErrorException amplitude(huge, 0)
+        @test_throws ErrorException amplitude(huge, 0; max_terms = big(1) << 64)
+
+        # These values are representable, although forming 2.0^1100 overflows.
+        wide = simulate([("H", q) for q in 1:1100])
+        @test expect(wide, "I"^1100) == 1
+        @test expect(wide, ("X", 1)) == 1
+        widert = simulate([("H", q) for q in 1:1100], [("rT", 1)])
+        @test expect(widert, ("X", 1)) ≈ cos(π / 8) atol = 1e-12
+        widefinal = simulate([]; n = 1100, final_h = 1:1100)
+        @test amplitude(widefinal, 0) ≈ 2.0^-550 rtol = 1e-12
+        @test amplitude(wide, 0) ≈ 2.0^-550 rtol = 1e-12
+    end
+
     @testset "input conventions" begin
         # n is inferred from the largest qubit index
         sim = simulate([("H", [1]), ("H", [2])], [("CZ", [1, 2])])
@@ -260,6 +294,38 @@ end
             p2 = joinpath(dir, "tof.qasm")
             write(p2, "qreg q[3];\nccx q[0],q[1],q[2];\n")
             @test_throws ErrorException load_qasm(p2)
+        end
+    end
+
+    @testset "QASM input validation" begin
+        mktempdir() do dir
+            path = joinpath(dir, "input.qasm")
+            for instruction in ("measure q[0] -> c[0]", "reset q[0]", "x q[3]",
+                                "rz(pi/2) q[0],q[1]", "cx q[0]", "cx q[0],q[0]",
+                                "h(pi) q[0]", "rz q[0]", "x other[0]", "x q[0] junk",
+                                "x q[0],", "id q[3]", "p(0) q[3]", "barrier q[3]",
+                                "barrier other", "if(c==1) x q[0]")
+                write(path, "OPENQASM 2.0; qreg q[3]; creg c[3]; $instruction;")
+                @test_throws ErrorException load_qasm(path)
+            end
+            for program in ("OPENQASM 3.0; qreg q[1];", "qreg q[0];",
+                            "qreg q[1] junk;", "include \"custom.inc\"; qreg q[1];",
+                            "x q[0]; qreg q[1];")
+                write(path, program)
+                @test_throws ErrorException load_qasm(path)
+            end
+            write(path, """
+                OPENQASM 2.0;
+                include "qelib1.inc";
+                qreg q[3]; creg c[3];
+                h q[0]; barrier q; barrier q[0], q[2];
+                rz ( pi / 2 ) q[0]; cp( pi / 4 ) q[0], q[1];
+                """)
+            n, gates = load_qasm(path)
+            sim = simulate(gates; n = n)
+            @test sim.n == 3
+            @test amplitude(sim, 0) ≈ cis(-π / 4) / sqrt(2) atol = 1e-12
+            @test amplitude(sim, 1) ≈ cis(π / 4) / sqrt(2) atol = 1e-12
         end
     end
 

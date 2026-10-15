@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use PhasePoly.jl, cite the versioned software release used in your work."
+type: software
+title: "PhasePoly.jl: Observables from affine phase-polynomial quantum circuits"
+authors:
+  - family-names: Deger
+    given-names: Aydin
+    orcid: "https://orcid.org/0000-0002-6351-4768"
+repository-code: "https://github.com/aydindeger/PhasePoly.jl"
+url: "https://github.com/aydindeger/PhasePoly.jl"
+license: Apache-2.0
+version: 0.1.0

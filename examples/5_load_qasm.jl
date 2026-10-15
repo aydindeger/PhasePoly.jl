@@ -21,7 +21,7 @@ path = joinpath(tempdir(), "phasepoly_example.qasm")
 write(path, qasm)
 
 n, gates = load_qasm(path)             # leading H's act as the state prep
-sim = simulate(gates)
+sim = simulate(gates; n=n)
 @printf("loaded %d-qubit QASM circuit (%d gates)\n", n, length(gates))
 @printf("  ⟨Z₀Z₁Z₂⟩ = % .6f\n", expect(sim, "ZZZ"))
 @printf("  ⟨X₀⟩     = % .6f\n", expect(sim, ("X", 1)))

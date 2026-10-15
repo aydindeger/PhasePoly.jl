@@ -1,7 +1,19 @@
 # Pauli expectation
 
 _has_roott(s) = any(t -> isodd(t.coeff), s.phase)
-_halve(s) = (n = s.n, rows = s.rows, phase = [(coeff = div(t.coeff, 2), pars = t.pars) for t in s.phase])
+_tomask(::Type{M}, p) where {M} = (mask = M(p.mask), flip = p.flip)
+
+# Gauss-kernel copy of a state: (even) pi/8 phase coefficients halved to pi/4 units, and
+# every mask converted to the fixed-width type `M` (see `Bits`).
+function _halve(s, ::Type{M}, phase = s.phase) where {M}
+    P = @NamedTuple{mask::M, flip::Bool}
+    (
+        n = s.n,
+        rows = P[_tomask(M, r) for r in s.rows],
+        phase = @NamedTuple{coeff::Int, pars::Vector{P}}[
+            (coeff = div(t.coeff, 2), pars = P[_tomask(M, p) for p in t.pars]) for t in phase],
+    )
+end
 
 function _split_roott(s)
     agg = Dict{Vector{Tuple{BigInt,Bool}},Int}()
@@ -27,20 +39,15 @@ function _split_roott(s)
     even, roott_pars
 end
 
-function expect_roott(s, a, c, plus)
-    even, roott_pars = _split_roott(s)
-    s_even = (
-        n = s.n,
-        rows = s.rows,
-        phase = [(coeff = div(t.coeff, 2), pars = t.pars) for t in even],
-    )
-
+# `s_even` and `roott_pars` are the halved even part and the sqrt(T) parities from
+# `_split_roott`, prepared once per evaluator by `_raw_evaluator`.
+function expect_roott(s_even, roott_pars, a, c, plus)
     v0, U0, k8_0, ap = build_form(s_even, a, c)
-    n = s.n
-    (ap & (fullmask(n) ⊻ plus)) != 0 && return ComplexF64(0)
+    n = s_even.n
+    !iszero(ap & (fullmask(typeof(plus), n) ⊻ plus)) && return ComplexF64(0)
 
     for j in 1:n
-        (plus >> (j - 1)) & 1 == 1 && continue
+        hasbit(plus, j) && continue
         delete!(v0, j)
         for key in collect(keys(U0))
             (key[1] == j || key[2] == j) && delete!(U0, key)
@@ -73,15 +80,22 @@ function expect_roott(s, a, c, plus)
         acc += fac * cis(2π / 8 * mod(k8[], 8)) * gauss_Z4(v, U, free)
     end
 
-    cis(-π / 8 * teff) * acc / (2.0^teff * 2.0^length(free))
+    cis(-π / 8 * teff) * acc / 2.0^teff
 end
 
+# The evaluator converts the state's BigInt masks to `Bits` once; each call converts only
+# its own `(a, c)`, so the Gauss kernel itself never allocates a BigInt.
 function _raw_evaluator(sim)
+    M = Bits{cld(sim.n, 64)}
+    plus = M(sim.plus)
     if _has_roott(sim.state)
-        return (a, c) -> expect_roott(sim.state, a, c, sim.plus)
+        even, roott_pars = _split_roott(sim.state)
+        s_even = _halve(sim.state, M, even)
+        rp = @NamedTuple{mask::M, flip::Bool}[_tomask(M, p) for p in roott_pars]
+        return (a, c) -> expect_roott(s_even, rp, M(a), M(c), plus)
     else
-        sh = _halve(sim.state)
-        return (a, c) -> expect_gauss(sh, a, c, sim.plus)
+        sh = _halve(sim.state, M)
+        return (a, c) -> expect_gauss(sh, M(a), M(c), plus)
     end
 end
 
@@ -147,12 +161,15 @@ end
 
 function _pauli_string(n, ops)
     chars = fill('I', n)
+    seen = Set{Int}()
     for op in ops
         length(op) == 2 || error("each Pauli term must be (op, qubit), got: $op")
         ch = only(uppercase(string(op[1])))
         ch in ('I', 'X', 'Y', 'Z') || error("bad Pauli operator '$(op[1])' (use I, X, Y or Z)")
         q = Int(op[2])
         1 <= q <= n || error("Pauli term on qubit $q is out of range 1:$n")
+        q in seen && error("duplicate Pauli term on qubit $q; specify at most one operator per qubit")
+        push!(seen, q)
         chars[q] = ch
     end
     String(chars)
@@ -165,6 +182,8 @@ Expectation value `<P>` of a Pauli observable `P` in the simulated state.
 
 `pauli` may be a length-`n` string such as `"XIZY"`, a single term such as
 `("X", 1)`, or a list of terms such as `[("X", 1), ("Z", 3)]`.
+Each qubit may occur at most once in a term list; the list specifies a tensor
+product, not a sequence of Pauli multiplications.
 
 For a single-branch (no mid-circuit-`H`) state, expectations are evaluated from the
 phase-polynomial representation via Gauss sums and never materialise a statevector.

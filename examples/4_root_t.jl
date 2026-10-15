@@ -1,10 +1,10 @@
 # =====================================================================
 #  4_root_t.jl -- level-4 phases: √T = P(π/8)
 #
-#  √T (= T^{1/2} = P(π/8)) is the one supported gate outside the Clifford+T+CCZ
-#  set. When any √T is present, each Pauli expectation branches only over the √T parities that survive
+#  √T (= T^{1/2} = P(π/8)) and its supported controlled-phase decompositions
+#  extend the level-3 gate set. When any √T is present, each Pauli expectation branches only over the √T parities that survive
 #  the Pauli difference, then reuses the usual Gauss-sum kernel. The result is exact
-#  at cost 2^t * O(n^3), where t is the surviving √T count for that Pauli.
+#  using 2^t Gauss sums plus form construction; t is the surviving √T count.
 # =====================================================================
 using PhasePoly
 using Printf

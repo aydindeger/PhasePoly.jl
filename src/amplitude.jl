@@ -106,7 +106,7 @@ function _phase_at(s, x)
     ph
 end
 
-function _amplitude_state(s, n, plus, fh, w)
+function _amplitude_state(s, n, plus, fh, w; max_terms::Integer)
     free = bitlist(plus, n)
     m = length(free)
     A = amat(s)
@@ -123,8 +123,13 @@ function _amplitude_state(s, n, plus, fh, w)
     feasible, x0, basis = _solve_gf2(rows, rhs, free)
     feasible || return ComplexF64(0)
 
+    k = length(basis)
+    (big(1) << k) <= max_terms || error(
+        "amplitude requires 2^$k terms, exceeding max_terms=$max_terms; increase max_terms to override")
+    k < Sys.WORD_SIZE - 1 || error("2^$k amplitude terms exceed the supported Int index range")
+
     acc = ComplexF64(0)
-    for sub in 0:(1 << length(basis)) - 1
+    for sub in 0:(1 << k) - 1
         x = x0
         for j in 1:length(basis)
             (sub >> (j - 1)) & 1 == 1 && (x ⊻= basis[j])
@@ -133,11 +138,11 @@ function _amplitude_state(s, n, plus, fh, w)
         sgn = isodd(count_ones((label & fh) & w)) ? -1.0 : 1.0
         acc += sgn * cis(2π / 16 * _phase_at(s, x))
     end
-    acc * cis(2π / 32 * s.gp[]) / sqrt(2.0^(m + count_ones(fh)))
+    acc * cis(2π / 32 * s.gp[]) * 2.0^(-(m + count_ones(fh)) / 2)
 end
 
 """
-    amplitude(sim, w) -> ComplexF64
+    amplitude(sim, w; max_terms = 1 << 24) -> ComplexF64
 
 Amplitude `⟨w|ψ⟩` of the simulated state, with the `final_h` layer applied last.
 
@@ -148,16 +153,19 @@ The non-Hadamard output bits impose GF(2) constraints on the free variables, so 
 amplitude is a sum over the resulting `2^k`-element subspace (`k = #|+> qubits −
 rank`).  This is cheap when the query pins down many qubits; a final-`H` layer on
 *every* qubit leaves `k` at its maximum.  Does not call [`statevector`](@ref).
+`max_terms` caps the number of subspace terms per monomial branch before
+enumeration; increase it explicitly to allow a more expensive query.
 """
-function amplitude(sim, w)
+function amplitude(sim, w; max_terms::Integer = 1 << 24)
+    max_terms > 0 || error("max_terms must be positive")
     n = sim.n
     wb = _wbits(w, n)
     if hasproperty(sim, :branches)
         acc = ComplexF64(0)
         for st in sim.branches
-            acc += sim.coeff * _amplitude_state(st, n, sim.plus, sim.final_h, wb)
+            acc += sim.coeff * _amplitude_state(st, n, sim.plus, sim.final_h, wb; max_terms)
         end
         return acc
     end
-    _amplitude_state(sim.state, n, sim.plus, sim.final_h, wb)
+    _amplitude_state(sim.state, n, sim.plus, sim.final_h, wb; max_terms)
 end

@@ -6,7 +6,7 @@
 # Unlike a *mid-circuit* H it never triggers the 2^h branching, but the two output
 # paths differ in cost:
 #   • Pauli expectations are FREE -- the final H just conjugates the observable (X<->Z),
-#     evaluated on the pre-H state, at the same cost as with no final_h at all;
+#     evaluated on the pre-H state without extra branches (surviving t can change);
 #   • an amplitude ⟨w|ψ⟩ costs 2^k, k = m - rank of the constraints the fixed output
 #     bits impose on the |+⟩ variables -- here final_h is on every qubit, so k = m = 3
 #     and each amplitude sums over the full 2^3 support.

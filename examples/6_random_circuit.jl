@@ -36,7 +36,7 @@ end
 
 ## ---- 1) a random circuit, all three kinds of output --------------------
 
-rng = MersenneTwister()
+rng = MersenneTwister(2026)
 n=20
 psi, circuit = random_circuit(n, 40; rng = rng)
 nccs = count(g -> g[1] === :CCS, circuit)

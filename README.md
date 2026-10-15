@@ -11,7 +11,7 @@ building a dense `2^n` statevector.
 
 A typical simulation starts from `|0…0>`. If some qubits should begin in `|+>`, put `H` gates
 on those qubits at the beginning; if not, the leading `H` layer is empty. After that, the
-circuit is built from monomial gates which means affine permutation gates
+circuit uses the affine-permutation subset of monomial gates: basis permutations
 such as `X`, `CX`, and `SWAP`, together with diagonal phase gates such as `Z`, `S`, `T`, `CZ`,
 `CS`, and `CCZ`.
 
@@ -31,19 +31,20 @@ with the number of such gates. These cases are described in
 Internally, a circuit of the form above is stored as a sum over the leading-`H` variables:
 
 ```
-U |0…0>  =  2^{-m/2}  Σ_x  e^{i φ(x)} |M(x)⟩
+U |0…0>  =  e^{i θ0} 2^{-m/2}  Σ_x  e^{i φ(x)} |M(x)⟩
 ```
 
-Here `n` is the total number of qubits, the sum runs over the `m` qubits that received a
-leading `H`, `M(x) = A x ⊕ b` is an affine map over GF(2), and `φ(x)` is a phase polynomial.
+Here `n` is the total number of qubits, the sum runs over the `m` qubits with an odd number of
+leading `H` gates, `M(x) = A x ⊕ b` is an affine map over GF(2), and `φ(x)` is a phase polynomial. The constant `θ0` is a tracked global phase.
 For circuits with diagonal phases up to level 3 (`Z`, `S`, `T`, `CZ`, `CS`, `CCZ`), Pauli
-expectations reduce to one quadratic Gauss sum evaluated in `O(n³)` time. When level‑4 gates
+expectations reduce to one quadratic Gauss sum with an `O(n³)` elimination kernel. When level‑4 gates
 are present (`√T`, `CT`, `CCS`, `CCCZ`), each Pauli expectation branches over the `√T` terms
-that survive that Pauli's phase difference and uses the same Gauss‑sum kernel, giving cost
-`2^t · O(n³)`. A sparse statevector can also be materialised from the representation.
+that survive that Pauli's phase difference and uses the same Gauss‑sum kernel, requiring `2^t` Gauss sums. A sparse statevector can also be materialised from the representation.
 
-The simulator is exact rather than approximate. The test suite checks agreement with dense
-statevectors to `< 1e-12`.
+The phase representation and finite-sum algorithm introduce no sampling or truncation
+approximation. Outputs use `Float64`/`ComplexF64`, so floating-point roundoff still applies.
+The tests compare small circuits with independent dense calculations at numerical tolerances;
+these checks are not a uniform error bound.
 
 The package can materialise the sparse statevector, compute single-qubit Pauli expectations,
 compute arbitrary Pauli-string expectations, compute one amplitude `⟨w|ψ⟩` without building
@@ -82,7 +83,7 @@ sq.X[1]                             # ⟨X₁⟩
 # 3) single- and multi-qubit Pauli expectations
 expect(sim, ("X", 1))              # single term ⟨X₁⟩
 expect(sim, [("X", 1), ("Z", 3)]) # ⟨X₁ Z₃⟩, unlisted qubits = I
-expect(sim, "XZIY")               # full Pauli string, one character per qubit
+expect(sim, "XZY")               # full Pauli string, one character per qubit
 ```
 
 Notation: `n` is the total number of qubits; `m` is the number of leading-`H` qubits
@@ -97,12 +98,18 @@ individual amplitudes have their own support-size parameters.
 
 | operation | cost | exponential parameter |
 |---|---|---|
-| Pauli expectation `⟨P⟩`, level‑3 phases | `O(n³)` — one Gauss sum | *(none)* |
-| Pauli expectation `⟨P⟩`, level‑4 (`√T`) present | `2^t · O(n³)` | `t` = `√T` terms surviving `P` |
-| full statevector | `2^m` stored amplitudes | `m` = number of leading `H`s |
+| Pauli expectation `⟨P⟩`, level‑3 phases | `O(n³ + L n²)` including form construction | *(none)* |
+| Pauli expectation `⟨P⟩`, level‑4 (`√T`) present | preprocessing plus `2^t` Gauss sums | `t` = `√T` terms surviving `P` |
+| full statevector | `2^m` per branch before `final_h`; support can grow | `m` = odd leading-H qubit count |
 | single amplitude `⟨w\|ψ⟩` | `2^k` | `k = m − rank(pinning constraints)` |
-| trailing `H` layer (`final_h`) | same expectation cost after Pauli conjugation | *(none)* |
+| trailing `H` layer (`final_h`) | Pauli conjugation, which may change `t` | no additional branches |
 | mid‑circuit `H` gates | branch factor `2^h` | `h` = mid‑circuit `H` count |
+
+Here `L` is the stored phase-term count. The costs omit word-level bit-operation and
+allocation overheads. The `O(n³)` shorthand refers to the Gauss kernel; a full `expect`
+call also grows with circuit length through `L`. `single_qubit_expectations` makes `3n`
+such queries, and each query rebuilds its affine factorization rather than sharing a
+cached one.
 
 ## Input conventions
 
@@ -133,7 +140,7 @@ A program (both `psi` and `circuit`) is a vector of `(name, qubits)` tuples:
 ## Input states
 
 The input is `|0…0⟩` followed by the gates in `psi`. Any `H` gates in `psi` must appear
-before the other gates. The following single-qubit states can be prepared with the listed
+before the other gates; repeated leading Hadamards on the same qubit cancel in pairs. The following single-qubit states can be prepared with the listed
 gate sequences:
 
 | input state | `psi` gates for that qubit |
@@ -171,7 +178,7 @@ and `|−⟩` is prepared with a leading `H` followed by `Z`.
 `statevector(sim)` returns a `SparseVector{ComplexF64,Int}` of length `2^n`. For a monomial
 circuit without `final_h` or mid-circuit `H`, the state is a flat superposition over an affine
 subspace with exactly `2^m` nonzero amplitudes, where `m` is the number of `|+>` qubits
-(the count of leading `H` gates in `psi`). Only nonzero amplitudes are stored. A `final_h`
+(the number of qubits with an odd count of leading `H` gates in `psi`). Only nonzero amplitudes are stored. A `final_h`
 layer or a mid-circuit `H` can increase the support size. PhasePoly re-exports `nnz` and
 `findnz`:
 
@@ -186,12 +193,14 @@ Amplitude index `i` (0‑based) is the basis state with qubit `q` in bit `q-1` (
 least significant bit).
 
 `statevector` raises an error when:
-- `n > 62`, because the basis index `2^n` no longer fits in `Int`. For larger systems, use
+- `n > 62` on a 64-bit platform, because the basis index `2^n` no longer fits in `Int`. For larger systems, use
   `expect` or `single_qubit_expectations` instead of materialising the statevector. Without
   mid-circuit `H`, these expectation routines use the Gauss-sum path rather than the
   statevector.
 - `2^m > max_nonzeros` (default `2^24`), because the sparse vector would exceed the default
-  enumeration limit. Use `statevector(sim; max_nonzeros = ...)` to set a different limit.
+  enumeration limit. The same guard checks the accumulated branch sum and a conservative
+  generated-term bound for `final_h`, before cancellation. Use
+  `statevector(sim; max_nonzeros = ...)` to set a different limit.
 
 ## Loading from OpenQASM 2.0
 
@@ -204,8 +213,12 @@ sim = simulate(psi, circuit; n = max(np, nc))
 
 # A single file can also be loaded as one program.
 n, program = load_qasm("full_circuit.qasm")
-sim = simulate(program)                   # equivalent to simulate(program, [])
+sim = simulate(program; n=n)              # preserve idle register qubits
 ```
+
+The one-argument form requires all preparation Hadamards to lead. For a file with
+interior Hadamards, split off the leading preparation layer and pass the rest as
+`circuit`, or use `simulate([], program; n=n)` to branch over every Hadamard.
 
 Supported QASM names are `h x y z s sdg t tdg rt/rtdg cx/cnot cz cs csdg ct ctdg swap ccz ccs ccsdg cccz id`.
 The parametrised gates `rz/p/u1(θ)` are supported when `θ` is a multiple of `π/8`; `rz(θ)` keeps
@@ -215,7 +228,9 @@ Root-`T` aliases include `roott`, `sqrtt`, and `t^(1/2)`; dagger aliases include
 `sqrttdg`, `t^(-1/2)`, and `tdg^(1/2)`.
 
 Unsupported constructs, including `ccx`/Toffoli, sub-`π/8` single-qubit phases such as
-`p(pi/16)`, custom `gate` definitions, and multiple quantum registers, raise errors.
+`p(pi/16)`, custom `gate` definitions, measurement, reset, classical control, invalid operands,
+and multiple quantum registers, raise errors. This is a unitary subset parser, not
+a complete OpenQASM implementation. Only `include "qelib1.inc"` is accepted.
 
 <a name="level4-phases-√t"></a>
 ## Level-4 phases (`√T`)
@@ -230,13 +245,14 @@ into single-parity `√T` phases:
 | `CCS` / `CCSdg`      | 3 | `π/2` | 7  |
 | `CCCZ` (= `CCCP(π)`) | 4 | `π`   | 15 |
 
-For a given Pauli expectation, only the `√T` parities that survive the phase difference are
-branched over. The resulting cost is `2^t · O(n³)`, where `t` is the number of surviving
+For a given Pauli expectation, identical parity terms are combined, then only the `√T` parities that survive the phase difference are
+branched over. The evaluator performs `2^t` Gauss sums, plus phase-form construction,
+where `t` is the number of surviving
 `√T` terms for that Pauli. The per-gate term count is `2^d - 1` for arity `d`; for example,
 one `CCCZ` contributes up to 15 `√T` terms before observable-dependent cancellations.
 
-`simulate` enforces default caps of `max_cccz = 4` and `max_ccs = 8`. These caps bound the
-worst-case branch count and can be raised explicitly, for example
+`simulate` enforces default caps of `max_cccz = 4` and `max_ccs = 8`. These caps limit gate counts but can still permit impractically large branch counts.
+They can be raised explicitly, for example
 `simulate(psi, circuit; max_cccz = 6)`.
 
 ```julia
@@ -277,7 +293,9 @@ amplitude(sim, 0b101)                # ⟨101|ψ⟩, no statevector built
 ### Single amplitudes
 
 `amplitude(sim, w)` returns the single amplitude `⟨w|ψ⟩` (with any `final_h` applied),
-without materialising the statevector. `w` is the output bitstring as an integer
+without materialising the statevector. Enumeration is capped by
+`max_terms=2^24` per monomial branch; set `amplitude(sim, w; max_terms=...)`
+explicitly to allow a larger sum. Machine-index overflow is rejected. `w` is the output bitstring as an integer
 (`bit q-1` = qubit `q`) or a length‑`n` `0`/`1` vector / string:
 
 ```julia
@@ -287,7 +305,9 @@ amplitude(sim, [1, 0, 1])    # 0/1 vector — the same state
 
 The non-Hadamard output bits constrain the free variables over GF(2). The cost is `2^k`,
 where `k = (#|+> qubits) - rank` of those constraints. A final-`H` layer on every qubit gives
-the maximum value `k = m`.
+the maximum value `k = m`. Without final Hadamards, a feasible output has `k=0`.
+In a string/vector bit query, entry 1 is qubit 1: `"100"` on three qubits means
+integer 1, not integer 4.
 
 <a name="mid-circuit-hadamard"></a>
 ## Mid‑circuit Hadamard
@@ -307,8 +327,8 @@ the `circuit` body; any `H` gates in `psi` must still appear before the other pr
 
 For these multi-branch states, `expect` and `single_qubit_expectations` evaluate observables
 on the internally materialised sparse branch sum (`2^h` branches, up to `2^m` amplitudes
-each) rather than through the single Gauss-sum path. The `O(n³)` expectation cost applies to
-circuits without mid-circuit `H`.
+each) rather than through the single Gauss-sum path. The polynomial single-Gauss-sum path applies to
+level-3 circuits without mid-circuit `H`; level-4 queries may add `2^t` branching.
 
 ## Unsupported circuits
 
@@ -317,8 +337,8 @@ The following constructs are outside the supported representation and raise erro
 1. **Phases finer than `√T`** (level 5 and above). Examples include a single-qubit
    `P(π/16)`, controlled-`√T` (`CP(π/8)`), `CCT` (`CCP(π/4)`), `CCCS`, and 5-controlled-`Z`.
    These decompose into per-parity phases finer than `π/8`.
-2. **Nonlinear permutations**, including `CCX`/Toffoli and `CSWAP`/Fredkin. Their classical
-   actions are not affine over GF(2), so they are not monomial gates.
+2. **Nonlinear permutations**, including `CCX`/Toffoli and `CSWAP`/Fredkin. They are monomial gates, but their classical
+   actions are nonlinear over GF(2), outside this package's affine subset.
 
 Mid-circuit `H` is supported through the branch-sum path described above, subject to `max_h`.
 
@@ -339,13 +359,21 @@ julia --project=. examples/1_statevector.jl
 | `5_load_qasm.jl`    | loading circuits from OpenQASM 2.0 and rejecting unsupported input |
 | `6_random_circuit.jl` | random circuits on \|+…+⟩ and √T-branching cost scaling |
 | `7_final_hadamard.jl` | a trailing `H · D · H` layer via `final_h` and individual amplitude queries |
+| `8_physical_measures.jl` | recipes for probabilities, correlators, entropies, fidelity, and magic, plus a 65-qubit hypergraph application |
+| `9_code_compiled_reference.jl` | cube-code logical CCZ, signed logical Pauli references, and a small fidelity-estimation example |
+
+The purity, entanglement-entropy and magic functions in `8_physical_measures.jl` are
+recipes built on the exported API, not package exports; their exhaustive forms are
+exponential in the number of qubits involved. `9_code_compiled_reference.jl` implements
+the eight-qubit cube-code gate correspondence from
+[Deger et al., arXiv:2607.08396](https://arxiv.org/abs/2607.08396); it enumerates its
+small relevance distribution explicitly and does not implement that work's MPS sampler.
 
 ## Citation
 
 If you use PhasePoly.jl in your research, please cite it:
 
-> Aydin Deger, *PhasePoly.jl: Fast exact simulation of monomial quantum circuits via phase
-> polynomials*, https://github.com/aydindeger/PhasePoly.jl (2026).
+> Aydin Deger, *PhasePoly.jl: Observables from affine phase-polynomial quantum circuits*, https://github.com/aydindeger/PhasePoly.jl (2026).
 
 A BibTeX entry is in [CITATION.bib](CITATION.bib)
 

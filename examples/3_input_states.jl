@@ -30,7 +30,7 @@ end
 
 ##
 
-# psi is a full monomial circuit, so you can put ANY gate in it -- including CZ
+# psi accepts the supported gates after its leading H layer, including CZ
 # and CCZ -- to prepare entangled inputs (here a 3-qubit hypergraph state).
 psi = [("H", [1]), ("H", [2]), ("H", [3]), ("CZ", [1, 2]), ("CCZ", [1, 2, 3])]
 sim = simulate(psi)

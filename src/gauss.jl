@@ -10,14 +10,14 @@
 pkey(p) = (p.mask, p.flip)
 topar(t) = (mask = t[1], flip = t[2])
 
-function diff_parity_poly(s, ap)
-    mono = Dict{Vector{Tuple{BigInt,Bool}},Int}()
+function diff_parity_poly(s, ap::M) where {M}
+    mono = Dict{Vector{Tuple{M,Bool}},Int}()
 
     function addmono!(ps, c)
-        set = Tuple{BigInt,Bool}[]
+        set = Tuple{M,Bool}[]
         for p in ps
-            p.mask == 0 && p.flip == false && return
-            p.mask == 0 && p.flip == true && continue
+            iszero(p.mask) && p.flip == false && return
+            iszero(p.mask) && p.flip == true && continue
             push!(set, pkey(p))
         end
         unique!(sort!(set))
@@ -129,6 +129,8 @@ end
 
 Uget(U, i, j) = get(U, (min(i, j), max(i, j)), 0) % 2
 
+# Return the normalized sum 2^(-length(vars)) Σ_x i^q(x). Normalizing at each
+# elimination step avoids overflow from the unnormalized 2^m sum at large m.
 function gauss_Z4(v::Dict, U::Dict, vars::Vector{Int}, κ::Int = 0)::ComplexF64
     isempty(vars) && return im^mod(κ, 4)
 
@@ -138,7 +140,7 @@ function gauss_Z4(v::Dict, U::Dict, vars::Vector{Int}, κ::Int = 0)::ComplexF64
     partners = [j for j in rest if Uget(U, j, n) == 1]
 
     if vk == 0 && isempty(partners)
-        return 2 * gauss_Z4(v, U, rest, κ)
+        return gauss_Z4(v, U, rest, κ)
     end
 
     v = copy(v)
@@ -151,7 +153,7 @@ function gauss_Z4(v::Dict, U::Dict, vars::Vector{Int}, κ::Int = 0)::ComplexF64
     if iseven(vk)
         half = mod(div(vk, 2), 2)
         if isempty(partners)
-            return half == 0 ? 2 * gauss_Z4(v, U, rest, κ) : ComplexF64(0)
+            return half == 0 ? gauss_Z4(v, U, rest, κ) : ComplexF64(0)
         end
 
         p = partners[1]
@@ -180,9 +182,9 @@ function gauss_Z4(v::Dict, U::Dict, vars::Vector{Int}, κ::Int = 0)::ComplexF64
                 end
             end
         end
-        return 2 * gauss_Z4(v, U, [x for x in rest if x != p], κ2)
+        return gauss_Z4(v, U, [x for x in rest if x != p], κ2) / 2
     else
-        factor = 1 + im^mod(vk, 4)
+        factor = (1 + im^mod(vk, 4)) / 2
         add_lin!(v, U, mod(-vk, 4), partners)
         return factor * gauss_Z4(v, U, rest, κ)
     end
@@ -191,10 +193,10 @@ end
 function expect_gauss(s, a, c, plus)
     n = s.n
     v, U, k8, ap = build_form(s, a, c)
-    (ap & (fullmask(n) ⊻ plus)) != 0 && return ComplexF64(0)
+    !iszero(ap & (fullmask(typeof(plus), n) ⊻ plus)) && return ComplexF64(0)
 
     for j in 1:n
-        (plus >> (j - 1)) & 1 == 1 && continue
+        hasbit(plus, j) && continue
         delete!(v, j)
         for key in collect(keys(U))
             (key[1] == j || key[2] == j) && delete!(U, key)
@@ -202,5 +204,5 @@ function expect_gauss(s, a, c, plus)
     end
 
     free = bitlist(plus, n)
-    cis(2π / 8 * k8) * gauss_Z4(v, U, free) / (2.0^length(free))
+    cis(2π / 8 * k8) * gauss_Z4(v, U, free)
 end

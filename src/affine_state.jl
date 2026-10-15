@@ -16,6 +16,71 @@ bitlist(mask, n) = [i for i in 1:n if (mask >> (i - 1)) & 1 == 1]
 xorpar(p, r) = (mask = p.mask ⊻ r.mask, flip = p.flip ⊻ r.flip)
 fullmask(n) = (big(1) << n) - 1
 
+# Mask-type-generic helpers, used by the expectation kernel on either BigInt or `Bits`.
+hasbit(x::Integer, q) = (x >> (q - 1)) & 1 == 1
+ebit(::Type{BigInt}, q) = ebit(q)
+fullmask(::Type{M}, n) where {M} = foldl(|, (ebit(M, q) for q in 1:n); init = zero(M))
+
+# Fixed-width GF(2) mask: bit q lives in chunk (q - 1) >> 6 + 1.  The state keeps its
+# masks as BigInt; `expect` converts them to `Bits{cld(n, 64)}` once per evaluator, so
+# the per-call Gauss-sum path does no GMP allocation.  (Julia 1.12.1 counts every GMP
+# limb malloc as a live byte but never credits the matching finalizer free, so
+# per-call BigInt churn ratchets `gc_live_bytes`, stretches the GC interval, and the
+# process heap grows across `expect` calls even though nothing is retained.)
+struct Bits{K}
+    c::NTuple{K,UInt64}
+end
+
+const _LIMB_BITS = 8 * sizeof(Base.GMP.Limb)
+
+# Read the 64-bit chunks straight from the GMP limbs, as Base's `hash(::BigInt)` does.
+function Bits{K}(x::BigInt) where {K}
+    (!signbit(x) && ndigits(x, base = 2) <= 64K) ||
+        throw(ArgumentError("mask $x does not fit in $(64K) bits"))
+    per = 64 ÷ _LIMB_BITS
+    GC.@preserve x Bits{K}(ntuple(Val(K)) do k
+        w = UInt64(0)
+        for j in 0:per - 1
+            i = (k - 1) * per + j + 1
+            i <= x.size && (w |= UInt64(unsafe_load(x.d, i)) << (j * _LIMB_BITS))
+        end
+        w
+    end)
+end
+
+Base.zero(::Type{Bits{K}}) where {K} = Bits{K}(ntuple(_ -> UInt64(0), Val(K)))
+Base.zero(::Bits{K}) where {K} = zero(Bits{K})
+Base.:&(x::Bits{K}, y::Bits{K}) where {K} = Bits{K}(ntuple(k -> x.c[k] & y.c[k], Val(K)))
+Base.:|(x::Bits{K}, y::Bits{K}) where {K} = Bits{K}(ntuple(k -> x.c[k] | y.c[k], Val(K)))
+Base.xor(x::Bits{K}, y::Bits{K}) where {K} = Bits{K}(ntuple(k -> x.c[k] ⊻ y.c[k], Val(K)))
+Base.iszero(x::Bits) = all(iszero, x.c)
+Base.count_ones(x::Bits) = sum(count_ones, x.c)
+Base.hash(x::Bits, h::UInt) = hash(x.c, h)
+
+# Same order as the BigInt values, so sorted parity keys match the BigInt kernel.
+function Base.isless(x::Bits{K}, y::Bits{K}) where {K}
+    for k in K:-1:1
+        x.c[k] == y.c[k] || return x.c[k] < y.c[k]
+    end
+    false
+end
+
+hasbit(x::Bits, q) = (x.c[(q - 1) >> 6 + 1] >> ((q - 1) & 63)) & 1 == 1
+ebit(::Type{Bits{K}}, q) where {K} =
+    Bits{K}(ntuple(k -> k == (q - 1) >> 6 + 1 ? UInt64(1) << ((q - 1) & 63) : UInt64(0), Val(K)))
+
+function bitlist(x::Bits, n)
+    out = Int[]
+    for (k, w) in enumerate(x.c)
+        while w != 0
+            i = 64 * (k - 1) + trailing_zeros(w) + 1
+            i <= n && push!(out, i)
+            w &= w - 1
+        end
+    end
+    out
+end
+
 newstate(n) = (
     n = n,
     rows = [(mask = ebit(q), flip = false) for q in 1:n],
@@ -64,32 +129,32 @@ end
 amat(s) = [s.rows[q].mask for q in 1:s.n]
 
 function bvec(s)
-    out = big(0)
+    out = zero(s.rows[1].mask)
     for q in 1:s.n
-        s.rows[q].flip && (out |= ebit(q))
+        s.rows[q].flip && (out |= ebit(typeof(out), q))
     end
     out
 end
 
 function applyA(A, x)
-    y = big(0)
+    y = zero(x)
     for i in 1:length(A)
-        parityb(A[i] & x) && (y |= ebit(i))
+        parityb(A[i] & x) && (y |= ebit(typeof(x), i))
     end
     y
 end
 
 function ATc(A, c)
     n = length(A)
-    out = big(0)
+    out = zero(c)
     for j in 1:n
         bit = 0
         for i in 1:n
-            if ((A[i] >> (j - 1)) & 1 == 1) && ((c >> (i - 1)) & 1 == 1)
+            if hasbit(A[i], j) && hasbit(c, i)
                 bit ⊻= 1
             end
         end
-        bit == 1 && (out |= ebit(j))
+        bit == 1 && (out |= ebit(typeof(c), j))
     end
     out
 end
@@ -97,16 +162,16 @@ end
 function invA(A)
     n = length(A)
     M = copy(A)
-    I = [ebit(i) for i in 1:n]
+    I = [ebit(eltype(A), i) for i in 1:n]
     for col in 1:n
-        piv = findfirst(r -> r >= col && ((M[r] >> (col - 1)) & 1) == 1, 1:n)
+        piv = findfirst(r -> r >= col && hasbit(M[r], col), 1:n)
         piv === nothing && error("the circuit's affine map is not invertible")
         if piv != col
             M[col], M[piv] = M[piv], M[col]
             I[col], I[piv] = I[piv], I[col]
         end
         for r in 1:n
-            if r != col && ((M[r] >> (col - 1)) & 1) == 1
+            if r != col && hasbit(M[r], col)
                 M[r] ⊻= M[col]
                 I[r] ⊻= I[col]
             end
