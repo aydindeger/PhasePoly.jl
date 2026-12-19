@@ -1,0 +1,29 @@
+/* Subtle typography and table polish compatible with both light and dark Documenter themes. */
+
+.docs-main article.content {
+    max-width: 56rem;
+}
+
+.docs-main article.content table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 1.25rem 0;
+    font-size: 0.94rem;
+}
+
+.docs-main article.content th,
+.docs-main article.content td {
+    padding: 0.5rem 0.75rem;
+}
+
+.docs-main article.content code {
+    font-size: 0.88em;
+}
+
+.docs-main .admonition {
+    border-radius: 6px;
+}
+
+.docs-main pre {
+    border-radius: 6px;
+}

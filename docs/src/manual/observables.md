@@ -1,0 +1,131 @@
+```@meta
+CurrentModule = PhasePoly
+```
+
+# Observables & Amplitudes
+
+```@contents
+Pages = ["observables.md"]
+Depth = 3
+```
+
+`PhasePoly.jl` provides four query operations on a simulator state returned by
+[`simulate`](@ref): [`expect`](@ref), [`single_qubit_expectations`](@ref),
+[`amplitude`](@ref), and [`statevector`](@ref).
+
+## Pauli Expectation Values (`expect`)
+
+[`expect`](@ref) evaluates ``\langle \psi | P | \psi \rangle \in [-1, 1]`` for any tensor
+product of Pauli operators ``P = \bigotimes_{q=1}^n P_q`` with ``P_q \in \{I, X, Y, Z\}``.
+Three input formats are accepted:
+
+1. **Full Pauli string** (length `sim.n`, case-insensitive, character `q` acts on qubit `q`):
+   `expect(sim, "XIZY")`
+2. **Single term** `(op, qubit)` with `String`, `Symbol`, or `Char`:
+   `expect(sim, ("X", 1))`, `expect(sim, (:Y, 2))`, `expect(sim, ('Z', 3))`
+3. **Sparse term list** (unlisted qubits act as `I`; empty list equals the identity):
+   `expect(sim, [("X", 1), ("Z", 3)])`
+
+Each qubit may appear at most once in a term list; duplicate qubits raise an `ArgumentError`.
+
+```@example obs
+using PhasePoly
+
+psi = [("H", q) for q in 1:4]
+circuit = [("CCZ", [1, 2, 3]), ("CZ", [2, 4]), ("T", 1), ("CS", [3, 4])]
+sim = simulate(psi, circuit)
+
+(
+    X1       = expect(sim, ("X", 1)),
+    X1Z3     = expect(sim, [("X", 1), ("Z", 3)]),
+    full_str = expect(sim, "XIZI"),
+    identity = expect(sim, Tuple{String,Int}[]),
+)
+```
+
+### Evaluator Caching
+
+For an [`AffinePhaseState`](@ref), the first call to [`expect`](@ref) or
+[`single_qubit_expectations`](@ref) computes and caches the GF(2) pivot factorization of the
+affine map ``A`` together with the split even / ``\sqrt{T}`` phase tables. Subsequent
+expectation calls on the same `sim` reuse this cached evaluator with no repeated matrix
+inversion.
+
+For a [`BranchSumState`](@ref) (when mid-circuit `H` gates are present), the first expectation
+call materialises and caches the pre-`final_h` sparse branch-sum statevector.
+
+## Single-Qubit Expectations (`single_qubit_expectations`)
+
+[`single_qubit_expectations`](@ref) computes ``\langle X_q \rangle``, ``\langle Y_q \rangle``,
+and ``\langle Z_q \rangle`` for every qubit ``q \in 1:n``, returning a `NamedTuple`
+`(X = Vector{Float64}, Y = Vector{Float64}, Z = Vector{Float64})`:
+
+```@example obs
+sq = single_qubit_expectations(sim)
+for q in 1:sim.n
+    println("q$q:  ⟨X⟩=$(round(sq.X[q]; digits=4))  ⟨Y⟩=$(round(sq.Y[q]; digits=4))  ⟨Z⟩=$(round(sq.Z[q]; digits=4))")
+end
+```
+
+## Single Amplitudes (`amplitude`)
+
+[`amplitude`](@ref) computes an individual computational-basis amplitude
+``\langle w | \psi \rangle`` (including any `final_h` layer and exact global phase) without
+materialising the full statevector. It works even for large registers (``n > 62``) where
+[`statevector`](@ref) cannot construct an `Int`-indexed vector.
+
+### Bit Ordering Conventions
+
+Be careful with the distinction between integer labels and string/vector labels:
+
+- **Integer `w`**: bit ``q - 1`` is qubit ``q`` (qubit 1 = least significant bit).
+  For ``n = 3``, `w = 1` (`0b001`) means ``q_1 = 1, q_2 = 0, q_3 = 0``.
+- **String or vector `w`** (length `sim.n`): entry `q` is qubit `q` (left-to-right).
+  For ``n = 3``, `"100"` and `[1, 0, 0]` both mean ``q_1 = 1, q_2 = 0, q_3 = 0`` (integer `1`).
+
+```@example amp
+using PhasePoly
+
+marker = simulate([("X", 1)]; n = 3)
+(
+    int_form = amplitude(marker, 1),
+    str_form = amplitude(marker, "100"),
+    vec_form = amplitude(marker, [1, 0, 0]),
+)
+```
+
+### Cost and `max_terms` Guard
+
+Non-`final_h` output bits impose linear GF(2) constraints on the ``m`` free variables,
+reducing the amplitude sum to ``2^k`` terms where ``k = m - \operatorname{rank}``. Without
+`final_h`, every feasible basis state has ``k = 0`` (a single evaluation). A `final_h` layer
+on all qubits imposes no constraints, leaving ``k = m``.
+
+By default, `amplitude` refuses to enumerate more than `max_terms = 1 << 24` terms per branch;
+pass `amplitude(sim, w; max_terms = ...)` to override.
+
+## Sparse Statevector (`statevector`)
+
+[`statevector`](@ref) materialises the simulated state as a `SparseVector{ComplexF64,Int}` of
+length ``2^n`` (using the same LSB convention: 0-based index `i` has qubit `q` in bit `q - 1`,
+stored at Julia 1-based position `i + 1`). `PhasePoly` re-exports `SparseVector`, `nnz`, and
+`findnz` from `SparseArrays`.
+
+```@example sv
+using PhasePoly
+
+# Only 2 |+⟩ qubits inside a 24-qubit register -> only 4 stored nonzeros
+bigsim = simulate([("H", 1), ("H", 2)], [("CZ", [1, 2]), ("X", 24)])
+ψ = statevector(bigsim)
+idx, vals = findnz(ψ)
+(length = length(ψ), nonzeros = nnz(ψ), first_amp = vals[1])
+```
+
+### Size Guards
+
+`statevector(sim; max_nonzeros = 1 << 24)` raises an error when:
+
+- `sim.n >= Sys.WORD_SIZE - 1` (`n > 62` on 64-bit systems), because ``2^n`` overflows `Int`.
+- A single branch has ``2^m > \text{max\_nonzeros}``, a mid-circuit-`H` branch sum exceeds
+  `max_nonzeros`, or any qubit step of the sparse `final_h` Hadamard butterfly exceeds
+  `max_nonzeros`.
