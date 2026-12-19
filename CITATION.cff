@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use PhasePoly.jl, cite the versioned software release used in your work."
 type: software
-title: "PhasePoly.jl: Observables from affine phase-polynomial quantum circuits"
+title: "PhasePoly.jl: Fast exact simulation of phase-polynomial quantum circuits"
 authors:
   - family-names: Deger
     given-names: Aydin

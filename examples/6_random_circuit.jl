@@ -34,20 +34,16 @@ function random_circuit(n, ngates; rng = Random.default_rng(),
     psi, circuit
 end
 
-## ---- 1) a random circuit, all three kinds of output --------------------
+## ---- 1) a random circuit and its expectations -------------------------
 
 rng = MersenneTwister(2026)
-n=20
+n = 20
 psi, circuit = random_circuit(n, 40; rng = rng)
 nccs = count(g -> g[1] === :CCS, circuit)
-
-##
 
 sim = simulate(psi, circuit)
 sq = single_qubit_expectations(sim)
 @printf("random circuit: n = %d, %d gates (%d CCS)\n", sim.n, length(circuit), nccs)
 
 println("  <X> per qubit: ", round.(sq.X; digits = 3))
-@printf("  <X1 Z3 Y5>   = %.4f\n\n", expect(sim, [("X", 1), ("Z", 3), ("Y", 5)]))
-
-##
+@printf("  <X1 Z3 Y5>   = %.4f\n", expect(sim, [("X", 1), ("Z", 3), ("Y", 5)]))

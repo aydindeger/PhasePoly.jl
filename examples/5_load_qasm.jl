@@ -1,13 +1,14 @@
 # =====================================================================
 #  5_load_qasm.jl -- loading circuits from OpenQASM 2.0
 #
-#  load_qasm(path) -> (n, gates); the gates can be used as either `psi` or
-#  `circuit` in simulate.  Unsupported QASM raises an error immediately.
+#  load_qasm(path) -> (n, gates) reads a file; parse_qasm(str) parses a
+#  QASM string directly.  The returned gates can be used as either `psi`
+#  or `circuit` in `simulate`.  Unsupported QASM fails immediately.
 # =====================================================================
 using PhasePoly
 using Printf
 
-## --- write a small QASM file and run it -------------------------------
+## --- write a small QASM file and load it ------------------------------
 qasm = """
 OPENQASM 2.0;
 include "qelib1.inc";
@@ -17,16 +18,19 @@ cx q[0],q[1];
 ccz q[0],q[1],q[2];
 p(pi/8) q[2];      // = √T, a level-4 phase
 """
-path = joinpath(tempdir(), "phasepoly_example.qasm")
-write(path, qasm)
 
-n, gates = load_qasm(path)             # leading H's act as the state prep
-sim = simulate(gates; n=n)
-@printf("loaded %d-qubit QASM circuit (%d gates)\n", n, length(gates))
-@printf("  ⟨Z₀Z₁Z₂⟩ = % .6f\n", expect(sim, "ZZZ"))
-@printf("  ⟨X₀⟩     = % .6f\n", expect(sim, ("X", 1)))
+mktempdir() do dir
+    path = joinpath(dir, "phasepoly_example.qasm")
+    write(path, qasm)
 
-## --- use one file as psi and another as the circuit -------------------
+    n, gates = load_qasm(path)         # leading H's act as the state prep
+    sim = simulate(gates; n = n)
+    @printf("loaded %d-qubit QASM circuit (%d gates)\n", n, length(gates))
+    @printf("  ⟨Z₀Z₁Z₂⟩ = % .6f\n", expect(sim, "ZZZ"))
+    @printf("  ⟨X₀⟩     = % .6f\n", expect(sim, ("X", 1)))
+end
+
+## --- parse separate prep + body QASM strings directly -----------------
 prep = """
 OPENQASM 2.0;
 qreg q[2];
@@ -38,22 +42,18 @@ qreg q[2];
 cz q[0],q[1];
 t q[0];
 """
-pp = joinpath(tempdir(), "phasepoly_prep.qasm"); write(pp, prep)
-pb = joinpath(tempdir(), "phasepoly_body.qasm"); write(pb, body)
-np, psi  = load_qasm(pp)
-nb, circ = load_qasm(pb)
+np, psi  = parse_qasm(prep)
+nb, circ = parse_qasm(body)
 sim2 = simulate(psi, circ; n = max(np, nb))
 @printf("\nseparate prep + body QASM:  ⟨X₀X₁⟩ = % .6f\n", expect(sim2, "XX"))
 
 ## --- unsuitable QASM fails fast ---------------------------------------
-bad = joinpath(tempdir(), "phasepoly_bad.qasm")
-write(bad, "qreg q[3];\nccx q[0],q[1],q[2];\n")   # Toffoli is not affine over GF(2)
 err = try
-    load_qasm(bad)
+    parse_qasm("qreg q[3];\nccx q[0],q[1],q[2];\n")   # Toffoli is not affine over GF(2)
     nothing
 catch e
     e
 end
-err === nothing && error("load_qasm accepted the unsuitable QASM")
+err === nothing && error("parse_qasm accepted the unsuitable QASM")
 println("\nrejected unsuitable QASM, as expected:")
 println("  ", first(sprint(showerror, err), 90))
