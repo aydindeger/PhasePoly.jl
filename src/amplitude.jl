@@ -1,171 +1,142 @@
-# Single-amplitude reader for the post-final-H state.
+# Single-amplitude evaluator for the post-`final_h` state without building a statevector.
 #
-# With a final Hadamard layer on `fh`, the amplitude of output `w` is
-#   ⟨w|H_fh|φ⟩ = 2^{-(m+|fh|)/2} Σ_{x: (Ax⊕b)_q = w_q ∀q∉fh} (-1)^{w_fh·(Ax⊕b)_fh} e^{iφ(x)},
-# where x ranges over the m free (|+>) variables.  The constraints from the non-H
-# qubits are linear over GF(2): solving them restricts x to an affine subspace of
-# dimension k = m − rank, so the sum has 2^k terms (k=0 for a fully pinned output,
-# k=m for a final-H layer on every qubit).  For a degree ≤ 2 phase this subspace
-# sum is a quadratic Gauss sum; here it is evaluated directly over the subspace, so
-# the cost is 2^k regardless of degree.
+# For a branch |φ⟩ = e^{i θ_0} 2^{-m/2} Σ_{x ∈ {0,1}^m} e^{i φ(x)} |A x ⊕ b⟩
+# followed by Hadamards on `fh`, the amplitude of computational basis state `w` is:
+#
+#   ⟨w|H_fh|φ⟩ = e^{i θ_0} 2^{-(m + |fh|)/2} Σ_{x : (A x ⊕ b)_q = w_q ∀q ∉ fh}
+#                    (-1)^{⟨w_fh, (A x ⊕ b)_fh⟩} e^{i φ(x)}.
+#
+# Solving the linear GF(2) pinning equations over `x ∈ {0,1}^m` restricts `x` to an
+# affine subspace `x_0 ⊕ span(basis)` of dimension `k = m - rank`, and the final-H
+# sign simplifies to a single parity `⟨u_w, x⟩ ⊕ f_w` where `u_w = ⊕_{q ∈ fh, w_q = 1} A_q`.
 
-# Output bitstring as a BigInt mask (bit q-1 = qubit q).  Accepts an integer or a
-# length-n 0/1 vector / string.
-function _wbits(w::Integer, n)
-    wb = big(w)
-    0 <= wb < (big(1) << n) ||
-        error("amplitude bitstring integer $w is out of range for n=$n")
-    wb
-end
-
-function _wbits(w::AbstractString, n)
-    bits = collect(w)
-    length(bits) == n ||
-        error("amplitude bitstring length $(length(bits)) does not match n=$n")
-    out = big(0)
-    for q in 1:n
-        bit = bits[q]
-        if bit == '1'
-            out |= ebit(q)
-        elseif bit != '0'
-            error("amplitude bitstring entries must be 0 or 1, got '$bit'")
+function _parse_bitstring(w::Integer, n::Int)
+    w isa Bool && throw(ArgumentError("amplitude bitstring must be an integer, string, or 0/1 vector, got Bool: $w"))
+    !signbit(w) && (iszero(w) || ndigits(w, base = 2) <= n) ||
+        throw(ArgumentError("amplitude bitstring integer $w is out of range for n=$n"))
+    bits = falses(n)
+    iszero(w) && return bits
+    if w isa Union{Int,UInt,Int64,UInt64,Int32,UInt32,Int16,UInt16,Int8,UInt8,Int128,UInt128}
+        lim = min(n, 8 * sizeof(w))
+        @inbounds for q in 1:lim
+            ((w >> (q - 1)) & 1) == 1 && (bits[q] = true)
+        end
+    else
+        @inbounds for q in 1:n
+            hasbit(w, q) && (bits[q] = true)
         end
     end
-    out
+    return bits
 end
 
-function _wbits(w, n)
+function _parse_bitstring(w::AbstractString, n::Int)
     length(w) == n ||
-        error("amplitude bitstring length $(length(w)) does not match n=$n")
-    out = big(0)
-    for q in 1:n
-        bit = w[q]
-        if bit === true || bit == 1 || bit == '1'
-            out |= ebit(q)
-        elseif !(bit === false || bit == 0 || bit == '0')
-            error("amplitude bitstring entries must be 0 or 1, got $bit")
+        throw(ArgumentError("amplitude bitstring length $(length(w)) does not match n=$n"))
+    bits = falses(n)
+    q = 0
+    for ch in w
+        q += 1
+        if ch == '1'
+            @inbounds bits[q] = true
+        elseif ch != '0'
+            throw(ArgumentError("amplitude bitstring entries must be 0 or 1, got '$ch'"))
         end
     end
-    out
+    return bits
 end
 
-# Solve the GF(2) system {⟨row, x⟩ = rhs} over the free variables (bit positions in
-# `freebits`).  Returns (feasible, x0, basis): a particular solution x0 and a basis
-# of the solution subspace's free directions, all as BigInt masks over free bits.
-function _solve_gf2(rows, rhs, freebits)
-    coefs = collect(rows)
-    rh = collect(rhs)
-    nr = length(coefs)
-    pivotbit = Int[]
-    pivotrow = Int[]
-    used = falses(nr)
-    for b in freebits
-        pr = findfirst(i -> !used[i] && ((coefs[i] >> (b - 1)) & 1 == 1), 1:nr)
-        pr === nothing && continue
-        used[pr] = true
-        push!(pivotbit, b)
-        push!(pivotrow, pr)
-        for i in 1:nr
-            if i != pr && ((coefs[i] >> (b - 1)) & 1 == 1)
-                coefs[i] ⊻= coefs[pr]
-                rh[i] = rh[i] ⊻ rh[pr]
-            end
+function _parse_bitstring(w, n::Int)
+    (w isa Number || w isa Char) &&
+        throw(ArgumentError("amplitude bitstring must be an integer, string, or 0/1 collection, got $(typeof(w)): $w"))
+    length(w) == n ||
+        throw(ArgumentError("amplitude bitstring length $(length(w)) does not match n=$n"))
+    bits = falses(n)
+    q = 0
+    for bit in w
+        q += 1
+        if bit === true || (bit isa Integer && bit == 1) || bit === '1'
+            @inbounds bits[q] = true
+        elseif !(bit === false || (bit isa Integer && bit == 0) || bit === '0')
+            throw(ArgumentError("amplitude bitstring entries must be 0 or 1, got $bit"))
         end
     end
-    for i in 1:nr
-        coefs[i] == 0 && rh[i] && return (false, big(0), BigInt[])
-    end
-
-    x0 = big(0)
-    for (k, b) in enumerate(pivotbit)
-        rh[pivotrow[k]] && (x0 |= ebit(b))
-    end
-    pivotset = Set(pivotbit)
-    basis = BigInt[]
-    for f in freebits
-        f in pivotset && continue
-        vec = ebit(f)
-        for (k, b) in enumerate(pivotbit)
-            ((coefs[pivotrow[k]] >> (f - 1)) & 1 == 1) && (vec |= ebit(b))
-        end
-        push!(basis, vec)
-    end
-    (true, x0, basis)
+    return bits
 end
 
-# φ(x) for an affine phase state, in π/8 units (mod 16).
-function _phase_at(s, x)
-    ph = 0
-    for t in s.phase
-        on = true
-        for par in t.pars
-            parityb(par.mask & x) ⊻ par.flip || (on = false; break)
-        end
-        on && (ph += t.coeff)
-    end
-    ph
-end
-
-function _amplitude_state(s, n, plus, fh, w; max_terms::Integer)
-    free = bitlist(plus, n)
-    m = length(free)
-    A = amat(s)
-    b = bvec(s)
-
-    rows = BigInt[]
+function _amplitude_branch(s::MonomialState{M}, fh_bits::BitVector, w::BitVector,
+                           max_terms::Integer) where {M}
+    rows = M[]
     rhs = Bool[]
-    for q in 1:n
-        (fh >> (q - 1)) & 1 == 1 && continue          # H'd qubits are not constrained
-        push!(rows, A[q] & plus)                       # parity over the free variables
-        push!(rhs, (((w >> (q - 1)) & 1) == 1) ⊻ (((b >> (q - 1)) & 1) == 1))
+    u_w = zero(M)
+    f_w = false
+    nfh = count(fh_bits)
+
+    @inbounds for q in 1:s.n
+        r = s.rows[q]
+        if nfh > 0 && fh_bits[q]
+            if w[q]
+                u_w = u_w ⊻ r.mask
+                f_w = f_w ⊻ r.flip
+            end
+        else
+            push!(rows, r.mask)
+            push!(rhs, w[q] ⊻ r.flip)
+        end
     end
 
-    feasible, x0, basis = _solve_gf2(rows, rhs, free)
-    feasible || return ComplexF64(0)
+    feasible, x0, basis = _solve_gf2(rows, rhs, s.m)
+    feasible || return ComplexF64(0.0)
 
     k = length(basis)
     (big(1) << k) <= max_terms || error(
         "amplitude requires 2^$k terms, exceeding max_terms=$max_terms; increase max_terms to override")
-    k < Sys.WORD_SIZE - 1 || error("2^$k amplitude terms exceed the supported Int index range")
+    k < Sys.WORD_SIZE - 1 ||
+        error("2^$k amplitude terms exceed the supported Int index range")
 
-    acc = ComplexF64(0)
-    for sub in 0:(1 << k) - 1
-        x = x0
-        for j in 1:length(basis)
-            (sub >> (j - 1)) & 1 == 1 && (x ⊻= basis[j])
-        end
-        label = applyA(A, x) ⊻ b
-        sgn = isodd(count_ones((label & fh) & w)) ? -1.0 : 1.0
-        acc += sgn * cis(2π / 16 * _phase_at(s, x))
+    masks, coeffs = _compact_phase(s)
+    x = x0
+    sgn = (parity_and(u_w, x) ⊻ f_w) ? -1.0 : 1.0
+    acc = sgn * @inbounds _CIS_PI8[(_phase_at(masks, coeffs, x) & 15) + 1]
+    for step in 1:((1 << k) - 1)
+        x = x ⊻ @inbounds basis[trailing_zeros(step) + 1]
+        sgn = (parity_and(u_w, x) ⊻ f_w) ? -1.0 : 1.0
+        acc += sgn * @inbounds _CIS_PI8[(_phase_at(masks, coeffs, x) & 15) + 1]
     end
-    acc * cis(2π / 32 * s.gp[]) * 2.0^(-(m + count_ones(fh)) / 2)
+
+    p = s.m + nfh
+    scale = ldexp(isodd(p) ? _INV_SQRT2 : 1.0, -(p >> 1))
+    gp_phase = ComplexF64(cospi(s.gp / 16), sinpi(s.gp / 16))
+    return acc * gp_phase * scale
 end
 
 """
     amplitude(sim, w; max_terms = 1 << 24) -> ComplexF64
 
-Amplitude `⟨w|ψ⟩` of the simulated state, with the `final_h` layer applied last.
+Compute the single amplitude `⟨w|ψ⟩` of the simulated state (with any `final_h`
+layer applied), without materialising the full statevector.
 
-`w` is the output bitstring: an integer (`bit q-1` = qubit `q`), or a length-`n`
-vector / string of `0`/`1`.
+`w` specifies the computational basis state either as a non-negative integer
+(`bit q - 1` = qubit `q`) or as a length-`n` string/vector of `0`/`1` entries
+(entry `q` = qubit `q`).
 
-The non-Hadamard output bits impose GF(2) constraints on the free variables, so the
-amplitude is a sum over the resulting `2^k`-element subspace (`k = #|+> qubits −
-rank`).  This is cheap when the query pins down many qubits; a final-`H` layer on
-*every* qubit leaves `k` at its maximum.  Does not call [`statevector`](@ref).
-`max_terms` caps the number of subspace terms per monomial branch before
-enumeration; increase it explicitly to allow a more expensive query.
+Non-`final_h` output bits impose linear GF(2) constraints on the `m` free `|+⟩`
+variables, reducing the sum to `2^k` terms where `k = m - rank`.  `max_terms`
+caps `2^k` per monomial branch before enumeration.
 """
-function amplitude(sim, w; max_terms::Integer = 1 << 24)
-    max_terms > 0 || error("max_terms must be positive")
-    n = sim.n
-    wb = _wbits(w, n)
-    if hasproperty(sim, :branches)
-        acc = ComplexF64(0)
-        for st in sim.branches
-            acc += sim.coeff * _amplitude_state(st, n, sim.plus, sim.final_h, wb; max_terms)
-        end
-        return acc
+function amplitude(sim::AffinePhaseState, w; max_terms::Integer = 1 << 24)
+    !(max_terms isa Bool) && max_terms > 0 ||
+        throw(ArgumentError("max_terms must be a positive integer, got $max_terms"))
+    wb = _parse_bitstring(w, sim.n)
+    return _amplitude_branch(sim.state, sim.final_h_bits, wb, max_terms)
+end
+
+function amplitude(sim::BranchSumState, w; max_terms::Integer = 1 << 24)
+    !(max_terms isa Bool) && max_terms > 0 ||
+        throw(ArgumentError("max_terms must be a positive integer, got $max_terms"))
+    wb = _parse_bitstring(w, sim.n)
+    acc = ComplexF64(0.0)
+    for st in sim.branches
+        acc += sim.coeff * _amplitude_branch(st, sim.final_h_bits, wb, max_terms)
     end
-    _amplitude_state(sim.state, n, sim.plus, sim.final_h, wb; max_terms)
+    return acc
 end
