@@ -114,8 +114,15 @@ srt = simulate([("H", 1)], [("rT", 1)])
 ```@example lvl4
 # CCCZ on |++++⟩
 ccz4 = simulate([("H", q) for q in 1:4], [("CCCZ", [1, 2, 3, 4])])
+@assert expect(ccz4, "XXXX") ≈ 3/4
 (XXXX = expect(ccz4, "XXXX"), ZZZZ = expect(ccz4, "ZZZZ"))
 ```
+
+The 15 terms in the table count the expansion of a single `CCCZ` before
+aggregation. For `XXXX`, flipping all four bits changes only the eight parities
+with odd support size. You can also check the result directly. The gate changes
+the sign of `1111` alone, and `XXXX` exchanges that string with `0000`. Two of
+the 16 strings therefore contribute a minus sign, giving ``(14-2)/16=3/4``.
 
 ### [How parity relations reduce the cost](@id parity-example)
 
@@ -150,8 +157,11 @@ value = expect(simulate(prep, gates), "X"^60)
 ### When explicit branching is used
 
 For ``t\geq 8`` the evaluator tries the binary solves described in
-[the derivation](@ref parity-sum). It skips them if the estimated payload of the
-equation and kernel masks exceeds 32 MiB. Total memory also includes solver temporaries.
+[the derivation](@ref parity-sum). A phase that contributes only a sign needs
+just the second solve. The memory estimate then uses ``m`` equations. When a
+quadratic fit is needed, the estimate allows for ``m(m+1)/2`` equations.
+The evaluator skips the solves if the estimated payload of the equation and
+kernel masks exceeds 32 MiB. Total memory also includes solver temporaries.
 If the quadratic phase cannot be fitted, or more than 16 coupled relations remain,
 the evaluator uses the original expansion into ``2^t`` Gauss sums. Smaller queries
 with ``t<8`` use that expansion directly. The expansion requires ``t<63`` on a

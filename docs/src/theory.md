@@ -203,6 +203,8 @@ coefficient to each bit in its support and a quadratic coefficient of two
 to each pair. The off-diagonal equations match the quadratic part. The
 diagonal equations ensure that ``v-Bp`` is even. Define the residual sign
 mask ``r=(v-Bp)/2\bmod 2``, using ordinary integer arithmetic before reduction.
+When ``U=0`` and every entry of ``v`` is even, ``p=0`` already solves the first
+system. The evaluator takes ``r=v/2\bmod 2`` directly in this case.
 
 Each selected factor ``i^{b_j}`` combines with the odd phase. With
 ``\theta_j=(1+2p_j)\pi/8``, the resulting identity is
@@ -262,8 +264,11 @@ across all ``t`` surviving parities gives
 
 Because the coefficient ``2`` is even, each branch ``z \in \{0,1\}^t`` shifts **only the
 linear vector ``v``** (by ``+2 \pmod 4`` on the bits of ``\bigoplus_{z_j=1} \alpha_j``) and
-never modifies ``U``, reusing the exact same ``\mathbb{Z}_4`` Gauss-sum solver across all
-``2^t`` branches.
+leaves ``U`` unchanged. The parity of each entry of ``v`` also stays the same.
+Thus the elimination in Section 3 chooses the same pivots in every nonzero
+branch. All nonzero sums share the factor ``2^{-r/2}``. The evaluator combines
+their weighted phases first and applies ``2^{-t-r/2}`` once, so small terms
+can add up before the final floating-point rounding.
 
 ## 5. Single-Amplitude Subspace Reduction
 

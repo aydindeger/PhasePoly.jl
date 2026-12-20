@@ -41,8 +41,8 @@ an [`AffinePhaseState`](@ref).
 
 `n` is the total number of qubits and is inferred from the largest qubit index
 when omitted.  `max_cccz` and `max_ccs` cap the counts of `CCCZ` and `CCS`/`CCSdg`
-gates (each expands into 15 / 7 single-parity `√T` terms); raise them explicitly
-to override.
+gates. Each contributes up to 15 or 7 parity terms, respectively, before
+aggregation. Raise the caps explicitly to override.
 
 `final_h` names distinct qubits that receive a trailing Hadamard layer *after*
 the circuit body.  This never triggers mid-circuit `H` branching: [`expect`](@ref)
@@ -65,14 +65,15 @@ function simulate(psi, circuit; n::Union{Integer,Nothing} = nothing,
 
     ncccz = count(g -> g[1] === :CCCZ, p) + count(g -> g[1] === :CCCZ, c)
     ncccz <= max_cccz || error(
-        "circuit has $ncccz CCCZ gate(s) but max_cccz=$max_cccz; each CCCZ expands to 15 √T " *
-        "terms, so a worst-case Pauli needs up to 2^$(15 * ncccz) Gauss sums — refusing to run. " *
+        "circuit has $ncccz CCCZ gate(s) but max_cccz=$max_cccz. " *
+        "Each CCCZ contributes up to 15 parity terms before aggregation. " *
         "Pass `max_cccz=$ncccz` (or higher) to override.")
 
     nccs = count(g -> g[1] === :CCS || g[1] === :CCSdg, p) +
            count(g -> g[1] === :CCS || g[1] === :CCSdg, c)
     nccs <= max_ccs || error(
-        "circuit has $nccs CCS/CCSdg gate(s) but max_ccs=$max_ccs; each expands to 7 √T terms. " *
+        "circuit has $nccs CCS/CCSdg gate(s) but max_ccs=$max_ccs. " *
+        "Each contributes up to 7 parity terms before aggregation. " *
         "Pass `max_ccs=$nccs` (or higher) to override.")
 
     mq = max(_max_qubit(p), _max_qubit(c))

@@ -78,7 +78,15 @@ End each statement with a semicolon. Register names must be distinct and begin w
   floating-point literals, `pi` (case-insensitive), and implicit `pi` multiplication such as
   `2pi`. The parser evaluates expressions with `BigFloat` and accepts angles within
   ``10^{-12}`` of an integer in units of the gate's step (``\pi/8`` or ``\pi/4``).
-  Use expressions such as `pi/4` to avoid rounding in decimal input.
+  The maximum magnitude is ``10^{15}`` steps.
+
+Use expressions such as `pi/4` to avoid decimal rounding. Angle evaluation uses
+Julia's current `BigFloat` precision. The parser rejects a sum that loses a
+nonzero addend and a final step count whose floating-point spacing exceeds the
+tolerance. For example, at the default precision the `1e-100` in
+`(1 + 1e-100 - 1) * 1e100 * pi/4` disappears in the first addition. The parser
+raises an `ArgumentError` here. Simplify the expression to `pi/4` before import.
+These checks cannot detect every possible cancellation in a numerical expression.
 
 ### Global Phase of `rz(θ)` vs `p(θ)`
 

@@ -297,6 +297,19 @@ end
         # ⟨X⟩ for T|+⟩ is 1/√2. Its 2149th power rounds to the least positive Float64.
         product = simulate([(:H, q) for q in 1:2149], [(:T, q) for q in 1:2149])
         @test expect(product, "X"^2149) == nextfloat(0.0)
+
+        # Two √T factors and 2148 T factors give cos²(π/8) × 2⁻¹⁰⁷⁴.
+        # Rounding individual Gauss sums before combining them loses the result.
+        mixed = simulate([(:H, q) for q in 1:2150],
+                         [(q <= 2 ? :rT : :T, q) for q in 1:2150])
+        @test expect(mixed, "X"^2150) == nextfloat(0.0)
+
+        # The last 17 Hadamards undo their preparation. Each phase occurs
+        # 2^17 times, but the result is just a one-qubit interference fringe.
+        fringe = simulate([(:H, q) for q in 1:18], [(:rT, 1)]; final_h=1:18)
+        @test amplitude(fringe, 0) ≈ (1 + cis(π/8)) / 2 atol=1e-15
+        @test amplitude(fringe, 1) ≈ (1 - cis(π/8)) / 2 atol=1e-15
+        @test amplitude(fringe, 2) == 0
     end
 
     @testset "input conventions" begin
@@ -477,8 +490,15 @@ end
                             "barrier other", "barrier", "if(c==1) x q[0]",
                             "p(1e-10) q[0]", "cp(pi/4+1e-10) q[0],q[1]",
                             "p(1e100+pi/4-1e100) q[0]",
+                            "p((1+1e-100-1)*1e100*pi/4) q[0]",
+                            "p((1e-100+1-1)*1e100*pi/16) q[0]",
+                            "rz((1-1e-100-1)*1e100*pi/8) q[0]",
                             "gate myg a { x a")
             @test_throws ArgumentError parse_qasm("OPENQASM 2.0; qreg q[3]; creg c[3]; $instruction;")
+        end
+        # Low precision used to round the odd multiplier down and emit identity.
+        setprecision(BigFloat, 24) do
+            @test_throws ArgumentError parse_qasm("qreg q[1]; p(100000001*pi/4) q[0];")
         end
         for program in ("OPENQASM 3.0; qreg q[1];", "qreg q[0];",
                         "qreg q[1] junk;", "include \"custom.inc\"; qreg q[1];",
@@ -504,6 +524,19 @@ end
     end
 
     @testset "Pauli sums over parity relations" begin
+        # No quadratic fit is needed. A triangular equation estimate would
+        # wrongly put this independent product above the memory limit.
+        independent = simulate([(:H, q) for q in 1:1024], [(:rT, q) for q in 1:1024])
+        @test expect(independent, "X"^1024) ≈ cospi(1/8)^1024 rtol=1e-12
+
+        # A long product should round once at the subnormal boundary.
+        for k in (773, 774)
+            body = vcat([(:rT, q) for q in 1:800], [(:T, q) for q in 1:k])
+            sim = simulate([(:H, q) for q in 1:800], body)
+            reference = cospi(big(3)/8)^k * cospi(big(1)/8)^(800 - k)
+            @test expect(sim, "X"^800) == Float64(reference)
+        end
+
         # Each triple of plus bits contributes four flipped parities with
         # one relation. Summing the local choices gives cos^4 θ + sin^4 θ.
         prep = [(:H, i) for i in 1:60]

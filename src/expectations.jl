@@ -89,15 +89,7 @@ end
 # Let B[i,j] be bit i of parity j. Adding i^parity_j toggles its diagonal
 # and every pair in its support. Solve B diag(p) B' = U + diag(v) over GF(2).
 # The leftover even linear coefficients give a single Pauli sign character.
-function _parity_sum(survs::Vector{M}, v, U, k8, ::Type{T}) where {M,T}
-    t = length(survs)
-    B = fill(zero(T), length(v))
-    for (j, mask) in enumerate(sort(survs))
-        for_each_bit(mask) do i
-            B[i] = setbit(B[i], j)
-        end
-    end
-
+function _fit_quadratic(B::Vector{T}, v, U, t) where {T}
     rows = T[]
     rhs = Bool[]
     for i in eachindex(B)
@@ -117,7 +109,25 @@ function _parity_sum(survs::Vector{M}, v, U, k8, ::Type{T}) where {M,T}
         end
     end
     ok, p, _ = _solve_gf2(rows, rhs, t)
-    ok || return nothing
+    return ok ? p : nothing
+end
+
+function _parity_sum(survs, v, U, k8, ::Type{T}) where {T}
+    m, t = length(v), length(survs)
+    # A pure sign has p=0. Only Bz=r is needed, even for wide registers.
+    needs_fit = any(isodd, v) || !all(iszero, U)
+    equations = needs_fit ? m * (m + 1) ÷ 2 : m
+    # Allow up to 32 MiB of raw equation and kernel masks.
+    (equations + t) * cld(t, 64) <= 2^22 || return nothing
+
+    B = fill(zero(T), m)
+    for (j, mask) in enumerate(sort(survs))
+        for_each_bit(mask) do i
+            B[i] = setbit(B[i], j)
+        end
+    end
+    p = needs_fit ? _fit_quadratic(B, v, U, t) : zero(T)
+    p === nothing && return nothing
 
     # For theta_j = (1 + 2p_j) pi/8, the parity contributes
     # cos(theta_j) - i sin(theta_j) (-1)^parity_j. Averaging over inputs
@@ -147,29 +157,33 @@ function _sum_parity_weights(p, offset, kernel::Vector{T}, t, k8) where {T}
     singles = [j for j in 1:t if !hasbit(occupied, j)]
     angles = [_CIS_PI8[hasbit(p, j) ? 4 : 2] for j in 1:t]
     weight(j, b) = b ? complex(0.0, -imag(angles[j])) : complex(real(angles[j]))
+    # Keep products above the subnormal range until the final rounding.
+    # Each group has magnitude at most one, with at most 2^16 products.
+    scale_exp = 512
     total = 0.0 + 0.0im
     for y in 0:((1 << length(coupled)) - 1)
         z = offset
         for (i, h) in enumerate(coupled)
             isodd(y >> (i - 1)) && (z = z ⊻ h)
         end
-        term = 1.0 + 0.0im
+        term = ComplexF64(ldexp(1.0, scale_exp))
         for j in singles
             term *= weight(j, hasbit(z, j))
         end
         for group in groups
-            a = b = 1.0 + 0.0im
+            a = b = term
             for j in group
                 bit = hasbit(z, j)
                 a *= weight(j, bit)
                 b *= weight(j, !bit)
             end
-            term *= a + b
+            term = a + b
         end
         total += term
     end
     # Absorbing i^parity shifts the constant by +pi/4 for each selected mask.
-    return _CIS_PI4[mod(k8 + count_ones(p), 8) + 1] * total
+    phase = _CIS_PI4[mod(k8 + count_ones(p), 8) + 1]
+    return _normalize_sum(phase * total, 2 * scale_exp)
 end
 
 function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::BitVector,
@@ -225,15 +239,11 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
     end
 
     teff = length(survs)
-    # Try the parity sum before the fallback's integer index guard. Skip the
-    # solves for small expansions or over 32 MiB of raw equation/kernel masks.
+    # Try the parity sum before the fallback's integer index guard.
     if teff >= 8
-        mask_words = (ev.m * (ev.m + 1) ÷ 2 + teff) * cld(teff, 64)
-        if mask_words <= 2^22
-            result = _parity_sum(survs, v, U, k8, mask_type(teff))
-            if result !== nothing
-                return Float64(fh_sign) * _real_ipow(n_y, result) + 0.0
-            end
+        result = _parity_sum(survs, v, U, k8, mask_type(teff))
+        if result !== nothing
+            return Float64(fh_sign) * _real_ipow(n_y, result) + 0.0
         end
     end
 
@@ -247,6 +257,9 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
         v_buf = Vector{UInt8}(undef, ev.m)
         U_buf = Vector{M}(undef, ev.m)
         acc = ComplexF64(0.0)
+        # All shifts preserve U and v mod 2, hence every nonzero Gauss
+        # sum has the same magnitude. Apply it once after summing phases.
+        scale = 0
         for y in 0:((1 << teff) - 1)
             fac = ComplexF64(1.0)
             shift = zero(M)
@@ -263,9 +276,13 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
             for_each_bit(shift) do j
                 @inbounds v_buf[j] = (v_buf[j] + UInt8(2)) & UInt8(3)
             end
-            acc += fac * _eval_gauss_z4!(v_buf, U_buf, active, k8)
+            nonzero, half_pow2, phase8 = _gauss_z4_exact!(v_buf, U_buf, active, k8)
+            if nonzero
+                scale = half_pow2
+                acc += fac * _CIS_PI4[phase8 + 1]
+            end
         end
-        raw = @inbounds(_CIS_PI8[mod(-teff, 16) + 1]) * ldexp(1.0, -teff) * acc
+        raw = _normalize_sum(_CIS_PI8[mod(-teff, 16) + 1] * acc, scale + 2 * teff)
     end
 
     return Float64(fh_sign) * _real_ipow(n_y, raw) + 0.0

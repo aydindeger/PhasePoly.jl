@@ -33,8 +33,10 @@ U |0…0⟩  =  e^{i θ0} 2^{-m/2}  Σ_{x ∈ {0,1}^m}  e^{i φ(x)} |A x ⊕ b�
 - **Trailing Hadamards (`final_h`)**: Supports IQP / `H · D · H` circuits by conjugating Pauli
   observables (`X ↔ Z`, `Y ↦ −Y`) with zero extra branches, plus direct single-amplitude
   queries `⟨w|ψ⟩` without building the statevector.
-- **Mid-circuit Hadamards**: Non-leading `H` gates in `circuit` expand as `H = (X + Z)/√2`
-  into a `BranchSumState` of `2^h` monomial branches (capped by `max_h`).
+- Every **mid-circuit Hadamard** in the second argument of `simulate(psi, circuit)`
+  expands as `H = (X + Z)/√2`, including an `H` at the start of `circuit`.
+  Putting `h` Hadamards there gives a `BranchSumState` of
+  `2^h` monomial branches (capped by `max_h`). Put leading Hadamards in `psi`.
 - **Exact global phases & OpenQASM 2.0**: Tracks global phases in `π/16` units (`Y = i·X·Z`,
   `rz(θ) = e^{-iθ/2} p(θ)`) and parses supported OpenQASM 2.0 files and strings via
   `load_qasm` and `parse_qasm`.
@@ -73,7 +75,8 @@ expect(sim, [("X", 1), ("Z", 3)])   # ⟨X₁ Z₃⟩ (unlisted qubits = I)
 expect(sim, "XZY")                  # full Pauli string, one character per qubit
 
 # 3) Single amplitude ⟨w|ψ⟩ without building the full statevector
-amplitude(sim, 0b101)               # integer (LSB = qubit 1) or bitstring "101"
+amplitude(sim, 0b001)               # qubit 1 is the least significant bit
+amplitude(sim, "100")               # same output, qubit 1 is the first character
 
 # 4) Sparse statevector of length 2^n (PhasePoly re-exports SparseVector, nnz, findnz)
 ψ = statevector(sim)
@@ -100,9 +103,10 @@ branch. Its first query also builds the affine factorization and phase tables in
 | Mid-circuit `H` gates | `2^h` monomial branches | `h` = mid-circuit `H` count |
 
 For `t ≥ 8`, the evaluator tries to express the quadratic phase using the
-surviving masks. A second binary solve selects the terms that contribute to
-the expectation. Only the `g` relations left after grouping disjoint supports
-need explicit enumeration. The current heuristics allow up to 16 coupled
+surviving masks. It skips this fit when only a sign remains. A binary solve
+then selects the terms that contribute to the expectation. Only the `g`
+relations left after grouping disjoint supports need explicit enumeration.
+The current heuristics allow up to 16 coupled
 relations and an estimated 32 MiB for raw equation and kernel masks. If the
 fit fails or a limit is exceeded, the fallback can still take exponential time
 and requires `t < 63` on 64-bit systems. See [the worked example](docs/src/manual/hadamards.md).
@@ -166,7 +170,9 @@ expect(s_mh, "ZZ")
 
 `simulate` defaults to `max_cccz = 4`, `max_ccs = 8` and `max_h = 12`. The separate
 `statevector` and `amplitude` calls accept `max_nonzeros` and `max_terms` respectively,
-both defaulting to `2^24`.
+both defaulting to `2^24`. The first two gate limits count the input gates
+before cancellations. Query cost depends on the observable and the surviving
+parities. A large gate count alone cannot establish that simulation is hard.
 
 ### OpenQASM 2.0
 
@@ -178,10 +184,15 @@ sim = simulate(gates; n = n)
 n2, g2 = parse_qasm("OPENQASM 2.0; qreg q[2]; h q[0]; cx q[0],q[1]; rz(pi/2) q[0];")
 ```
 
-Supports `rz/p/u1/phase(θ)` for multiples of `π/8`, `cp(θ)` for multiples of `π/4`, full
-arithmetic angle expressions (`+`, `-`, `*`, `/`, parentheses, `pi`), and rejects unsupported
-or non-unitary constructs (`measure`, `reset`, `if`, custom `gate`, `ccx`, `cswap`, sub-`π/8`
-phases).
+The one-argument form `simulate(gates; n = n)` requires all Hadamards to appear
+at the start. For interior Hadamards, split off the preparation and call
+`simulate(psi, circuit; n = n)`. A trailing Hadamard layer can go in `final_h`.
+
+The angle step is `π/8` for `rz`, `p`, `u1` and `phase`, and `π/4` for `cp`.
+In step units the parser accepts magnitudes up to `1e15` within `1e-12` of an
+integer. Use expressions such as `pi/4` to avoid decimal rounding.
+The [QASM guide](docs/src/manual/qasm.md) explains arithmetic expressions,
+precision checks and unsupported instructions such as `measure` and `reset`.
 
 ## Documentation
 

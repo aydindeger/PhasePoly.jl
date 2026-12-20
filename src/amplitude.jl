@@ -94,16 +94,23 @@ function _amplitude_sum(s::MonomialState{M}, fh_bits::BitVector, w::BitVector,
         error("2^$k amplitude terms exceed the supported Int index range")
 
     masks, coeffs = _compact_phase(s)
-    x = x0
-    sgn = (parity_and(u_w, x) ⊻ f_w) ? -1.0 : 1.0
-    acc = sgn * @inbounds _CIS_PI8[(_phase_at(masks, coeffs, x) & 15) + 1]
-    for step in 1:((1 << k) - 1)
-        x = x ⊻ @inbounds basis[trailing_zeros(step) + 1]
-        sgn = (parity_and(u_w, x) ⊻ f_w) ? -1.0 : 1.0
-        acc += sgn * @inbounds _CIS_PI8[(_phase_at(masks, coeffs, x) & 15) + 1]
+    gp_phase = ComplexF64(cospi(s.gp / 16), sinpi(s.gp / 16))
+    if k == 0
+        sgn = (parity_and(u_w, x0) ⊻ f_w) ? -1.0 : 1.0
+        return sgn * _CIS_PI8[(_phase_at(masks, coeffs, x0) & 15) + 1] * gp_phase
     end
 
-    gp_phase = ComplexF64(cospi(s.gp / 16), sinpi(s.gp / 16))
+    # Opposite sixteenth roots differ by a sign. Count them in integers
+    # so repeated terms and cancellations are exact before conversion.
+    counts = zeros(Int, 8)
+    x = x0
+    @inbounds for step in 0:((1 << k) - 1)
+        step > 0 && (x = x ⊻ basis[trailing_zeros(step) + 1])
+        phase = _phase_at(masks, coeffs, x)
+        negative = parity_and(u_w, x) ⊻ f_w ⊻ isodd(phase >> 3)
+        counts[(phase & 7) + 1] += negative ? -1 : 1
+    end
+    acc = sum(counts[i] * _CIS_PI8[i] for i in 1:8)
     return acc * gp_phase
 end
 

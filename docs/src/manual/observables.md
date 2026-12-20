@@ -103,6 +103,10 @@ reducing the amplitude sum to ``2^k`` terms where ``k = m - \operatorname{rank}`
 `final_h`, every feasible basis state has ``k = 0`` (a single evaluation). A `final_h` layer
 on all qubits imposes no constraints, leaving ``k = m``.
 
+Within each branch, the possible phases occur in opposite pairs. `amplitude`
+counts the two signs of each pair in integers before converting the sum to
+`ComplexF64`. This avoids accumulating roundoff from many copies of the same phase.
+
 By default, `amplitude` refuses to enumerate more than `max_terms = 1 << 24` terms per branch;
 pass `amplitude(sim, w; max_terms = ...)` to override.
 
@@ -112,6 +116,10 @@ pass `amplitude(sim, w; max_terms = ...)` to override.
 length ``2^n`` (using the same LSB convention: 0-based index `i` has qubit `q` in bit `q - 1`,
 stored at Julia 1-based position `i + 1`). `PhasePoly` re-exports `SparseVector`, `nnz`, and
 `findnz` from `SparseArrays`.
+
+After interference between branches or a trailing Hadamard layer, `nnz` counts
+stored entries. Tiny residuals from floating-point cancellation can remain in
+the vector even when the mathematical amplitude vanishes.
 
 ```@example sv
 using PhasePoly

@@ -11,6 +11,8 @@ CurrentModule = PhasePoly
 `CZ`, `CS`, `CT`, `CCZ`, `CCS`, `CCCZ`), and Hadamard layers. For a single branch it tracks the
 affine map and phase polynomial on the ``m`` free ``|+\rangle`` qubits. It evaluates Pauli
 expectations using parity relations or quadratic Gauss sums without forming a statevector.
+The affine map and phase coefficients use exact integer arithmetic. Amplitudes and
+expectations use `ComplexF64` and `Float64`, so the results are subject to roundoff.
 
 !!! note "Experimental package"
     `PhasePoly.jl` is under active development and the public API may evolve before `v1.0`.
@@ -27,8 +29,9 @@ expectations using parity relations or quadratic Gauss sums without forming a st
 - **Zero-branch trailing Hadamard layers (`final_h`)**: Supports IQP / ``H \cdot D \cdot H``
   circuits by conjugating Pauli observables (`X ↔ Z`, `Y ↦ -Y`), plus direct single-amplitude
   queries ``\langle w | \psi \rangle`` without materialising the full statevector.
-- **Mid-circuit Hadamards**: Expands non-leading `H` gates via ``H = (X + Z)/\sqrt{2}`` into
-  a `BranchSumState` of ``2^h`` monomial branches (guarded by `max_h`).
+- Every `H` in the **circuit body** expands via ``H = (X + Z)/\sqrt{2}``. Passing
+  ``h`` such gates gives a `BranchSumState` with ``2^h`` branches (guarded by `max_h`).
+  Put preparation Hadamards at the start of `psi`.
 - **Exact global phase tracking & OpenQASM 2.0**: Tracks global phases in exact ``\pi/16``
   units (`Y = i X Z`, `rz(θ) = e^{-i\theta/2} p(\theta)`), and parses OpenQASM 2.0 files or
   strings via [`load_qasm`](@ref) and [`parse_qasm`](@ref).

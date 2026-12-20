@@ -35,7 +35,14 @@ function _parse_expr!(p::_AngleParser, raw::AbstractString)::BigFloat
             # Even BigFloat can lose a whole gate when very large terms cancel.
             max(eps(val), eps(rhs)) <= _ANGLE_TOL * (π / 8) ||
                 throw(ArgumentError("insufficient precision for angle: $raw"))
-            val = ch == '+' ? val + rhs : val - rhs
+            # A later multiplication can amplify even a tiny lost addend,
+            # as in (1 + 1e-100 - 1) * 1e100.
+            ch == '-' && (rhs = -rhs)
+            result = val + rhs
+            if (!iszero(rhs) && result == val) || (!iszero(val) && result == rhs)
+                throw(ArgumentError("insufficient precision for angle: $raw"))
+            end
+            val = result
         else
             return val
         end
@@ -123,6 +130,7 @@ function _parse_angle(str::AbstractString, divisor::Int)
     isfinite(val) || throw(ArgumentError("non-finite angle: $str"))
     units = val * divisor / π
     abs(units) <= 1e15 || throw(ArgumentError("phase angle is too large: $str"))
+    eps(units) <= _ANGLE_TOL || throw(ArgumentError("insufficient precision for angle: $str"))
     k = round(Int64, units)
     # Allow roundoff in decimal literals exported by circuit generators.
     abs(units - k) <= _ANGLE_TOL ||
@@ -359,9 +367,10 @@ be passed to [`simulate`](@ref) with `n = n` to retain idle qubits.
 
 QASM qubits are converted from 0-based `q[i]` to PhasePoly's 1-based qubit indices.
 One quantum register, explicit indexed operands, and the built-in supported gates
-are accepted.  `p`/`u1`/`phase`/`rz` angles must be multiples of `π/8`; `cp` angles
-must be multiples of `π/4` (arbitrary arithmetic expressions over `+`, `-`, `*`, `/`,
-parentheses, numbers, and `pi` are parsed).  Custom `gate` definitions, `measure`,
+are accepted. The angle step is `π/8` for `p`/`u1`/`phase`/`rz` and `π/4` for `cp`.
+Angles may use `+`, `-`, `*`, `/`, parentheses, numbers and `pi`. In step units the
+magnitude must be at most `1e15` and within `1e-12` of an integer. The parser
+rejects detected precision loss. Custom `gate` definitions, `measure`,
 `reset`, and classical control (`if`) are rejected.  `creg` declarations and
 `barrier`s do not affect the unitary state.  A program with non-leading `H` gates
 must be passed as the second argument to `simulate` (after separating any desired
