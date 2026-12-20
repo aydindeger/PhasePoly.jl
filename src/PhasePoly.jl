@@ -17,10 +17,10 @@ The public API is:
 * [`load_qasm`](@ref) / [`parse_qasm`](@ref): load or parse a supported OpenQASM 2.0 circuit.
 
 For a single monomial branch ([`AffinePhaseState`](@ref)), expectations use an
-exact iterative `Z_4` quadratic Gauss-sum kernel with a cached GF(2) affine
-factorization and never materialise a statevector.  Circuits with level-4 `√T`
-phases (`rT`, `CT`, `CCS`, `CCCZ`) branch only over the `√T` parities that survive
-the requested Pauli difference, then reuse the same kernel.
+exact parity sum or an iterative `Z_4` quadratic Gauss sum with a cached GF(2)
+affine factorization. Neither path materialises a statevector. With level-4
+phases, the parity sum can combine disjoint relations independently. The
+fallback branches over the `√T` parities that survive the Pauli difference.
 
 A trailing Hadamard layer may be passed via `simulate(...; final_h = [...])`.  It
 is folded into Pauli observables by conjugation (`X ↔ Z`, `Y ↦ -Y`) with zero

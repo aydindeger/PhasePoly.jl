@@ -86,9 +86,10 @@ sim     = simulate(psi, circuit)
 
 - Because branch count scales as ``2^h``, `simulate` enforces `max_h = 12` by default; pass
   `max_h = ...` to override.
-- For [`BranchSumState`](@ref), `expect` and `single_qubit_expectations` evaluate observables
-  on a cached sparse branch-sum statevector (guarded by `max_nonzeros`), whereas `amplitude`
-  sums each branch independently without building the statevector.
+- For [`BranchSumState`](@ref), `expect` and `single_qubit_expectations` cache the sparse
+  statevector before `final_h`. This requires ``n \leq 62`` on a 64-bit system and enforces
+  the default limit of ``2^{24}`` stored entries throughout construction. The `max_nonzeros`
+  keyword on `statevector` applies only to that call. `amplitude` sums each branch independently.
 
 ## Level-4 Phases (`√T` Rung)
 
@@ -116,17 +117,46 @@ ccz4 = simulate([("H", q) for q in 1:4], [("CCCZ", [1, 2, 3, 4])])
 (XXXX = expect(ccz4, "XXXX"), ZZZZ = expect(ccz4, "ZZZZ"))
 ```
 
-### Parity Cancellation & Cost Guards
+### [How parity relations reduce the cost](@id parity-example)
 
-When level-4 gates are applied:
+For a single branch, `expect` and `single_qubit_expectations` use the same evaluator.
+It combines phases on identical parities modulo ``2\pi``. For each Pauli, only the odd
+multiples of ``\pi/8`` on parities flipped by that Pauli count towards ``t``. Pure
+`I` and `Z` strings after `final_h` conjugation have ``t=0`` and cost ``O(nW)`` after
+factorization, with ``W=\max(1,\lceil m/64\rceil)`` words per mask.
 
-1. All parities are aggregated modulo ``2\pi`` in `sim.state.phase`. If two ``\sqrt{T}``
-   parities coincide (or cancel through an `X` gate), their odd parts combine into an even
-   level-3 phase or vanish completely.
-2. When evaluating `expect(sim, P)`, only the ``t`` remaining ``\sqrt{T}`` parities with
-   ``\langle \alpha, a' \rangle = 1`` survive the Pauli difference and require branching
-   (``2^t`` calls to the ``\mathbb{Z}_4`` Gauss-sum kernel). Pure ``Z``-type queries have
-   ``t = 0`` and evaluate in ``O(n)``.
-3. To prevent accidental worst-case blowups, `simulate` enforces default raw gate-count caps
-   of `max_cccz = 4` and `max_ccs = 8`. Pass larger values explicitly (e.g. `max_cccz = 6`)
-   when querying low-weight observables whose surviving ``t`` remains small.
+Consider three independent plus bits. Put a phase ``\theta=\pi/8`` on each bit and
+on their XOR. Flipping all three bits flips all four parities. Their XOR vanishes,
+so in the [Fourier expansion](@ref parity-sum) only the empty selection and the
+selection of all four parities survive averaging. Together they give
+``\cos^4\theta+(-i\sin\theta)^4=3/4``.
+
+Repeat this on 20 disjoint triples. The 80 surviving parities give 20 independent
+relations. Each acts on its own four terms, so the evaluator multiplies 20 small sums.
+
+```@example lvl4
+prep = [(:H, q) for q in 1:60]
+gates = [(:rT, [q]) for q in 1:60]
+for j in 1:3:60
+    # Compute the XOR on the last bit, apply the phase, then restore the bit.
+    append!(gates, [(:CX, [j, j+2]), (:CX, [j+1, j+2]), (:rT, [j+2]),
+                    (:CX, [j+1, j+2]), (:CX, [j, j+2])])
+end
+value = expect(simulate(prep, gates), "X"^60)
+@assert isapprox(value, 0.75^20; rtol=1e-12)
+(computed=value, predicted=0.75^20)
+```
+
+### When explicit branching is used
+
+For ``t\geq 8`` the evaluator tries the binary solves described in
+[the derivation](@ref parity-sum). It skips them if the estimated payload of the
+equation and kernel masks exceeds 32 MiB. Total memory also includes solver temporaries.
+If the quadratic phase cannot be fitted, or more than 16 coupled relations remain,
+the evaluator uses the original expansion into ``2^t`` Gauss sums. Smaller queries
+with ``t<8`` use that expansion directly. The expansion requires ``t<63`` on a
+64-bit system and can become expensive well before this limit.
+
+Separately, `simulate` checks raw gate counts before processing any observables.
+The defaults are `max_cccz=4` and `max_ccs=8`. You can pass larger values
+such as `max_cccz=6` when you have checked the expected query cost.

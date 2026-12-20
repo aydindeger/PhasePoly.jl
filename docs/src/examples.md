@@ -106,7 +106,7 @@ end
 @printf("Logical ⟨X̄₁⟩ = ⟨XXXXIIII⟩ = % .6f\n", expect(physical, "XXXXIIII"))
 ```
 
-## 4. Random Monomial Circuits & Level-4 Scaling
+## 4. Pauli Expectations on a Random Monomial Circuit
 
 ```@example ex_random
 using PhasePoly, Random
@@ -130,9 +130,9 @@ sq = single_qubit_expectations(sim)
 | `examples/1_statevector.jl` | Materialising sparse statevectors and inspecting nonzeros |
 | `examples/2_expectations.jl` | Single-qubit, single-term, list, and full-string Pauli expectations |
 | `examples/3_input_states.jl` | Preparing `\|0⟩`, `\|1⟩`, `\|±⟩`, `\|±i⟩`, `T\|+⟩`, `√T\|+⟩`, and hypergraph inputs |
-| `examples/4_root_t.jl` | Level-4 `√T = P(π/8)` phases and Bell-pair correlators |
+| `examples/4_root_t.jl` | Level-4 phases, Bell-pair correlators and 80 odd terms on disjoint triples |
 | `examples/5_load_qasm.jl` | Loading and parsing OpenQASM 2.0 files and strings |
-| `examples/6_random_circuit.jl` | Random monomial circuits on `\|+…+⟩` and `√T`-branching scaling |
+| `examples/6_random_circuit.jl` | Random monomial circuits on `\|+…+⟩` and Pauli expectations |
 | `examples/7_final_hadamard.jl` | Trailing `H · D · H` layer via `final_h` and individual amplitudes |
 | `examples/8_physical_measures.jl` | Probabilities, correlators, reduced density matrices, entropies, magic, and 65-qubit CCZ star |
 | `examples/9_code_compiled_reference.jl` | `[[8,3,2]]` cube-code logical `CCZ` and signed logical Pauli DFE table |

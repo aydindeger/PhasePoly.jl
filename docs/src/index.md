@@ -8,10 +8,9 @@ CurrentModule = PhasePoly
 
 `PhasePoly.jl` simulates quantum circuits built from affine basis permutations (`X`, `CX`,
 `SWAP`), diagonal phase gates up to level 4 of the Clifford hierarchy (`Z`, `S`, `T`, `rT`,
-`CZ`, `CS`, `CT`, `CCZ`, `CCS`, `CCCZ`), and Hadamard layers. Rather than forming a dense
-``2^n`` statevector, it tracks the exact affine map and canonical single-parity phase
-polynomial over the ``m`` free ``|+\rangle`` qubits and evaluates Pauli expectation values
-through an exact iterative ``\mathbb{Z}_4`` Gauss-sum solver.
+`CZ`, `CS`, `CT`, `CCZ`, `CCS`, `CCCZ`), and Hadamard layers. For a single branch it tracks the
+affine map and phase polynomial on the ``m`` free ``|+\rangle`` qubits. It evaluates Pauli
+expectations using parity relations or quadratic Gauss sums without forming a statevector.
 
 !!! note "Experimental package"
     `PhasePoly.jl` is under active development and the public API may evolve before `v1.0`.
@@ -23,8 +22,8 @@ through an exact iterative ``\mathbb{Z}_4`` Gauss-sum solver.
   factorization and exact ``\mathbb{Z}_4`` Gauss sums — scaling cleanly past ``n = 64``
   qubits where a ``2^n`` basis index cannot even fit in a 64-bit integer.
 - **Level-4 (`√T`) phase support**: Supports `rT`/`rTdg`, `CT`/`CTdg`, `CCS`/`CCSdg`, and
-  `CCCZ` by automatically aggregating cancelling parities and branching only over the ``t``
-  surviving ``\sqrt{T}`` parities for the queried Pauli.
+  `CCCZ`. The evaluator combines repeated phase terms and looks for binary relations
+  among the surviving odd parities. Disjoint groups of relations can be summed independently.
 - **Zero-branch trailing Hadamard layers (`final_h`)**: Supports IQP / ``H \cdot D \cdot H``
   circuits by conjugating Pauli observables (`X ↔ Z`, `Y ↦ -Y`), plus direct single-amplitude
   queries ``\langle w | \psi \rangle`` without materialising the full statevector.
@@ -89,17 +88,27 @@ amplitude(sim, 0b101)
 Throughout the documentation, ``n`` denotes the total number of qubits, ``m`` the number of
 qubits with an odd count of leading `H` gates, ``L`` the number of canonical phase-polynomial
 terms after parity aggregation, and ``t`` the number of ``\sqrt{T}`` parities surviving a
-given Pauli query.
+given Pauli query. Each mask occupies ``W=\max(1,\lceil m/64\rceil)`` machine words.
+The expectation costs below assume a single branch. Its first query also builds
+the affine factorization and phase tables in ``O((nm+L)W+n)`` word operations.
 
 | Operation | Complexity | Exponential Parameter |
 |:----------|:-----------|:----------------------|
-| Pauli expectation ``\langle P \rangle`` (level 3) | ``O(m^3/64 + L m)`` per query after cached ``O(n m^2/64)`` factorization | *(none)* |
-| Pure ``Z``-type Pauli expectation (after `final_h`) | ``O(n)`` direct parity check | *(none)* |
-| Pauli expectation ``\langle P \rangle`` (level 4 present) | Form construction plus ``2^t`` Gauss sums | ``t`` = surviving ``\sqrt{T}`` parities |
+| Pauli expectation ``\langle P \rangle`` (level 3) | ``O((n+m^2+Lm)W)`` per cached query | *(none)* |
+| Pure ``Z``-type Pauli after conjugating by `final_h` | ``O(nW)`` cached parity check | *(none)* |
+| Pauli expectation ``\langle P \rangle`` (level 4 present) | Binary solves and ``2^g`` products, or ``2^t`` Gauss sums | ``g`` coupled relations, or ``t`` surviving parities |
 | Full sparse `statevector` | ``2^m`` per branch before `final_h`; sparse butterfly per `final_h` qubit | ``m`` = odd leading-`H` count |
-| Single `amplitude` ``\langle w \| \psi \rangle`` | ``2^k`` | ``k = m - \operatorname{rank}(\text{pinning})`` |
+| Single `amplitude` ``\langle w \| \psi \rangle`` | Solve the GF(2) constraints, then sum ``2^k`` terms per feasible branch | ``k = m - \operatorname{rank}(\text{pinning})`` |
 | Trailing `final_h` layer | Pauli conjugation (`X ↔ Z`, `Y ↦ -Y`) for expectations | *(none)* |
 | Mid-circuit `H` gates | ``2^h`` monomial branches | ``h`` = mid-circuit `H` count |
+
+For the [parity sum](@ref parity-sum), ``g`` counts the relations left after selecting a
+set with disjoint supports. The single-branch evaluator chooses the method per observable.
+See [the worked example and limits](@ref parity-example).
+
+With mid-circuit `H` gates, the first expectation query builds a sparse statevector
+before `final_h`. This requires ``n \leq 62`` on a 64-bit system and at most ``2^{24}`` stored
+entries during construction. Individual [`amplitude`](@ref) queries still work on wider registers.
 
 ## Where to Go Next
 
@@ -111,7 +120,7 @@ given Pauli query.
   `rT`/`CT`/`CCS`/`CCCZ` effectively.
 - **[OpenQASM 2.0](@ref manual-qasm)**: Loading and parsing QASM files and strings.
 - **[Mathematical Foundations](@ref)**: Derivations of the canonical phase polynomial,
-  iterative ``\mathbb{Z}_4`` Gauss-sum elimination, and ``\sqrt{T}`` branching.
+  iterative ``\mathbb{Z}_4`` Gauss-sum elimination, and level-4 parity relations.
 - **[Examples](@ref)**: Worked examples including a 65-qubit hypergraph state and the
   `[[8,3,2]]` cube-code logical `CCZ`.
 - **[API Reference](@ref)**: Complete docstrings for all exported types and functions.

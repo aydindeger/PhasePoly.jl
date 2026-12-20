@@ -2,7 +2,7 @@
 #
 # Evaluates the normalized sum over `m` binary variables:
 #
-#     G(v, U, k8) = e^{i (π/4) k8} · 2^{-m} Σ_{x ∈ {0,1}^m} i^{vᵀx + 2 xᵀ U x}
+#     G(v, U, k8) = e^{i (π/4) k8} · 2^{-m} Σ_{x ∈ {0,1}^m} i^{vᵀx + 2 Σ_{a<b} U_{ab} x_a x_b}
 #
 # where:
 # - `v::Vector{UInt8}` holds linear coefficients mod 4,
@@ -17,6 +17,19 @@
 # floating-point phase drift on large registers.
 
 const _INV_SQRT2 = inv(sqrt(2.0))
+
+# Multiply by 2^(-p/2). On wide registers the factor alone can round to
+# zero even when the scaled sum is representable. Apply the smallest
+# normal power of two last so only the result needs subnormal rounding.
+@inline function _normalize_sum(z::ComplexF64, p::Int)
+    factor = isodd(p) ? _INV_SQRT2 : 1.0
+    e = -(p >> 1)
+    emin = exponent(floatmin(Float64))
+    if e <= emin
+        return (z * ldexp(factor, e - emin)) * floatmin(Float64)
+    end
+    return z * ldexp(factor, e)
+end
 
 # Exact eighth roots of unity e^{i k π/4} for k = 0..7.
 const _CIS_PI4 = (
@@ -144,6 +157,5 @@ end
                                  active::BitVector, phase8_init::Int = 0) where {M}
     nonzero, half_pow2, phase8 = _gauss_z4_exact!(v, U, active, phase8_init)
     nonzero || return ComplexF64(0.0)
-    mag = ldexp(isodd(half_pow2) ? _INV_SQRT2 : 1.0, -(half_pow2 >> 1))
-    return mag * @inbounds _CIS_PI4[phase8 + 1]
+    return _normalize_sum(@inbounds(_CIS_PI4[phase8 + 1]), half_pow2)
 end

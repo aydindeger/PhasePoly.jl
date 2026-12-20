@@ -67,8 +67,9 @@ cancel in pairs (``H^2 = I``).
 | ``T\|+\rangle`` | `H`, then `T` |
 | ``\sqrt{T}\|+\rangle`` | `H`, then `rT` |
 
-Because `psi` may also include multi-qubit monomial gates after its leading `H` layer, any
-graph state, hypergraph state, or mixed product/entangled phase state can be prepared directly:
+After the leading `H` layer, `psi` may include multi-qubit monomial gates. For example,
+`CZ` prepares graph-state edges, and `CCZ` and `CCCZ` add hyperedges on three and four
+qubits respectively.
 
 ```@example inputs
 using PhasePoly

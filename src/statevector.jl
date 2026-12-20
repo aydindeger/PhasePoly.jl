@@ -2,7 +2,7 @@
 
 function _check_statevector_basis(n::Int)
     n < Sys.WORD_SIZE - 1 ||
-        error("statevector basis index 2^$n exceeds Int; use expect or amplitude for larger n")
+        error("statevector length 2^$n exceeds Int; use amplitude for larger n, or expect on an AffinePhaseState")
 end
 
 function _statevector_branch(s::MonomialState{M}, max_nonzeros::Integer) where {M}

@@ -286,6 +286,17 @@ end
         @test expect(ultrawide, ("Z", 2100)) == 0.0
         @test expect(ultrawide, [("X", 1), ("Z", 2100)]) ≈ cos(π / 8) atol = 1e-12
         @test expect(ultrawide, [("Z", 1), ("X", 2100)]) ≈ cos(π / 4) atol = 1e-12
+
+        # Cancelling H pairs leave 2130 or 2148 qubits in |+⟩. The
+        # amplitudes are representable even when a single summand is not.
+        paired = simulate([(:H, q) for q in 1:10]; n = 2140, final_h = 1:2140)
+        @test amplitude(paired, 0) == ldexp(1.0, -1065)
+        branched = simulate([(:H, 1)], [(:H, 1)]; n = 2149, final_h = 2:2149)
+        @test amplitude(branched, 0) == nextfloat(0.0)
+
+        # ⟨X⟩ for T|+⟩ is 1/√2. Its 2149th power rounds to the least positive Float64.
+        product = simulate([(:H, q) for q in 1:2149], [(:T, q) for q in 1:2149])
+        @test expect(product, "X"^2149) == nextfloat(0.0)
     end
 
     @testset "input conventions" begin
@@ -424,6 +435,16 @@ end
         @test (:CSdg, [1, 2]) in g_ang
         sim_ang = simulate(g_ang; n = n_ang)
         @test maximum(abs.(Vector(statevector(sim_ang)) .- dense_statevector(n_ang, g_ang))) < 1e-12
+
+        # Compare to the intended angles independently of the emitted gate list.
+        _, rotations = parse_qasm("""
+            qreg q[2]; h q[0]; h q[1];
+            p(1e16 + pi/4 - 1e16) q[0];
+            rz(1e8 * 2*pi + pi/4) q[1];
+            cp(0.7853981633974483) q[0],q[1]; // decimal π/4
+            """)
+        @test Vector(statevector(simulate(rotations))) ≈
+              cis(-π / 8) .* [1, cis(π / 4), cis(π / 4), cis(3π / 4)] ./ 2
     end
 
     @testset "fails fast on unsuitable input" begin
@@ -454,12 +475,17 @@ end
                             "h(pi) q[0]", "rz q[0]", "x other[0]", "x q[0] junk",
                             "x q[0],", "id q[3]", "p(0) q[3]", "barrier q[3]",
                             "barrier other", "barrier", "if(c==1) x q[0]",
+                            "p(1e-10) q[0]", "cp(pi/4+1e-10) q[0],q[1]",
+                            "p(1e100+pi/4-1e100) q[0]",
                             "gate myg a { x a")
             @test_throws ArgumentError parse_qasm("OPENQASM 2.0; qreg q[3]; creg c[3]; $instruction;")
         end
         for program in ("OPENQASM 3.0; qreg q[1];", "qreg q[0];",
                         "qreg q[1] junk;", "include \"custom.inc\"; qreg q[1];",
                         "x q[0]; qreg q[1];", "qreg a[1]; qreg b[1];",
+                        "qreg q[1]; x q[0]", "qreg 01[1]; x 01[0];",
+                        "qreg q[1]; creg q[1];", "creg c[1]; creg c[1]; qreg q[1];",
+                        "qreg q[1]; OPENQASM 2.0;", "OPENQASM 2.0; OPENQASM 2.0; qreg q[1];",
                         "OPENQASM 2.0;")
             @test_throws ArgumentError parse_qasm(program)
         end
@@ -475,6 +501,64 @@ end
         @test sim.n == 3
         @test amplitude(sim, 0) ≈ cis(-π / 4) / sqrt(2) atol = 1e-12
         @test amplitude(sim, 1) ≈ cis(π / 4) / sqrt(2) atol = 1e-12
+    end
+
+    @testset "Pauli sums over parity relations" begin
+        # Each triple of plus bits contributes four flipped parities with
+        # one relation. Summing the local choices gives cos^4 θ + sin^4 θ.
+        prep = [(:H, i) for i in 1:60]
+        gates = [(:rT, [i]) for i in 1:60]
+        for j in 1:3:60
+            append!(gates, [(:CX, [j, j+2]), (:CX, [j+1, j+2]), (:rT, [j+2]),
+                            (:CX, [j+1, j+2]), (:CX, [j, j+2])])
+        end
+        sim = simulate(prep, gates)
+        @test expect(sim, "X"^60) ≈ 0.75^20 rtol=1e-12
+
+        # Two XOR triples share qubit 3. Fixing either relation leaves the
+        # other to factor, including when a Y shifts the required sign.
+        prep = [(:H, i) for i in 1:7]
+        gates = [(:rT, [i]) for i in 1:7]
+        for (a, b, q) in ((1, 2, 3), (3, 4, 5))
+            append!(gates, [(:CX, [a, q]), (:CX, [b, q]), (:rT, [q]),
+                            (:CX, [b, q]), (:CX, [a, q])])
+        end
+        sim = simulate(prep, gates)
+        ref = dense_statevector(7, combined_program(prep, gates))
+        for P in ("XXXXXXX", "YYYYYYY", "YXYXXXX")
+            @test expect(sim, P) ≈ dense_expect(ref, P) atol=1e-12
+        end
+
+        # X1 flips 64 independent parities x1 ⊻ xj. Their means multiply.
+        # The extra Z1 sign for Y1 is outside their span and averages to zero.
+        prep = [(:H, i) for i in 1:65]
+        gates = Tuple{Symbol,Vector{Int}}[]
+        for j in 2:65
+            append!(gates, [(:CX, [1, j]), (:rT, [j]), (:CX, [1, j])])
+        end
+        sim = simulate(prep, gates)
+        singles = single_qubit_expectations(sim)
+        @test singles.X[1] ≈ cospi(1/8)^64 rtol=1e-12
+        @test singles.Y[1] == 0.0
+        @test singles.Z[1] == 0.0
+
+        # An extra T on x1 cannot be absorbed into the 64 masks above.
+        # The explicit fallback must still reject an overflowing branch count.
+        push!(gates, (:T, [1]))
+        @test_throws ErrorException expect(simulate(prep, gates), (:X, 1))
+
+        # An affine sign, a negative angle and a final Hadamard. Adding CS
+        # with just one end flipped introduces a cross term outside the span.
+        prep = [(:H, i) for i in 1:9]
+        body = [(:rT, [i]) for i in 1:8]
+        append!(body, [(:T, [1]), (:X, [2]), (:S, [3]), (:Tdg, [4])])
+        for circuit in (body, vcat(body, [(:CS, [1, 9])]))
+            sim = simulate(prep, circuit; final_h=[3])
+            ref = dense_statevector(9, combined_program(prep, circuit, [3]))
+            for P in ("XXZXXXXXI", "YYZYYYYYI", "YXYXXXXXZ", "XYZZXXXXX")
+                @test expect(sim, P) ≈ dense_expect(ref, P) atol=1e-12
+            end
+        end
     end
 
     @testset "root-T (level-4 sqrt(T)) via sqrt(T)-count branching" begin

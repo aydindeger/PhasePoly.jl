@@ -63,17 +63,17 @@ function _parse_bitstring(w, n::Int)
     return bits
 end
 
-function _amplitude_branch(s::MonomialState{M}, fh_bits::BitVector, w::BitVector,
-                           max_terms::Integer) where {M}
+# All branches have the same normalization, so apply it after summing them.
+function _amplitude_sum(s::MonomialState{M}, fh_bits::BitVector, w::BitVector,
+                        max_terms::Integer) where {M}
     rows = M[]
     rhs = Bool[]
     u_w = zero(M)
     f_w = false
-    nfh = count(fh_bits)
 
     @inbounds for q in 1:s.n
         r = s.rows[q]
-        if nfh > 0 && fh_bits[q]
+        if fh_bits[q]
             if w[q]
                 u_w = u_w ⊻ r.mask
                 f_w = f_w ⊻ r.flip
@@ -103,10 +103,8 @@ function _amplitude_branch(s::MonomialState{M}, fh_bits::BitVector, w::BitVector
         acc += sgn * @inbounds _CIS_PI8[(_phase_at(masks, coeffs, x) & 15) + 1]
     end
 
-    p = s.m + nfh
-    scale = ldexp(isodd(p) ? _INV_SQRT2 : 1.0, -(p >> 1))
     gp_phase = ComplexF64(cospi(s.gp / 16), sinpi(s.gp / 16))
-    return acc * gp_phase * scale
+    return acc * gp_phase
 end
 
 """
@@ -127,7 +125,8 @@ function amplitude(sim::AffinePhaseState, w; max_terms::Integer = 1 << 24)
     !(max_terms isa Bool) && max_terms > 0 ||
         throw(ArgumentError("max_terms must be a positive integer, got $max_terms"))
     wb = _parse_bitstring(w, sim.n)
-    return _amplitude_branch(sim.state, sim.final_h_bits, wb, max_terms)
+    acc = _amplitude_sum(sim.state, sim.final_h_bits, wb, max_terms)
+    return _normalize_sum(acc, sim.state.m + count(sim.final_h_bits))
 end
 
 function amplitude(sim::BranchSumState, w; max_terms::Integer = 1 << 24)
@@ -136,7 +135,7 @@ function amplitude(sim::BranchSumState, w; max_terms::Integer = 1 << 24)
     wb = _parse_bitstring(w, sim.n)
     acc = ComplexF64(0.0)
     for st in sim.branches
-        acc += sim.coeff * _amplitude_branch(st, sim.final_h_bits, wb, max_terms)
+        acc += _amplitude_sum(st, sim.final_h_bits, wb, max_terms)
     end
-    return acc
+    return _normalize_sum(sim.coeff * acc, length(sim.free_qubits) + count(sim.final_h_bits))
 end

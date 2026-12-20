@@ -1,14 +1,13 @@
 # PhasePoly.jl
 
 [![CI](https://github.com/aydindeger/PhasePoly.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/aydindeger/PhasePoly.jl/actions/workflows/CI.yml)
-[![Docs: stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://aydindeger.github.io/PhasePoly.jl/stable/)
 [![Docs: dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://aydindeger.github.io/PhasePoly.jl/dev/)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 **PhasePoly.jl** is an exact Julia simulator for affine phase-polynomial quantum circuits.
-Instead of forming a dense `2^n` statevector, it tracks the exact GF(2) affine map and
-canonical single-parity phase polynomial over the `m` free `|+⟩` qubits and evaluates Pauli
-expectation values through an exact iterative `ℤ₄` quadratic Gauss-sum solver.
+For single-branch circuits it tracks the GF(2) affine map and phase polynomial on
+the `m` free `|+⟩` qubits. It evaluates Pauli expectations using parity relations
+or quadratic Gauss sums without forming a statevector.
 
 > **Experimental package.** PhasePoly.jl is under active development and the public API may
 > evolve before `v1.0`.
@@ -28,8 +27,9 @@ U |0…0⟩  =  e^{i θ0} 2^{-m/2}  Σ_{x ∈ {0,1}^m}  e^{i φ(x)} |A x ⊕ b�
   iterative bitwise `ℤ₄` Gauss sum, reusing a cached GF(2) affine factorization across queries
   — scaling well past `n = 64` qubits.
 - **Level-4 (`√T`) phases**: `rT`, `CT`, `CCS`, and `CCCZ` compile into canonical single-parity
-  terms that cancel and simplify automatically; `expect` branches only over the `t` surviving
-  `√T` parities (`2^t` Gauss sums).
+  terms. Both `expect` and `single_qubit_expectations` automatically exploit
+  relations among the surviving parities. They sum disjoint groups independently
+  and fall back to explicit Gauss sums when needed.
 - **Trailing Hadamards (`final_h`)**: Supports IQP / `H · D · H` circuits by conjugating Pauli
   observables (`X ↔ Z`, `Y ↦ −Y`) with zero extra branches, plus direct single-amplitude
   queries `⟨w|ψ⟩` without building the statevector.
@@ -84,17 +84,32 @@ nnz(ψ)                              # = 2^m before final_h / mid-circuit H
 
 Here `n` is the total number of qubits, `m` is the number of qubits with an odd count of
 leading `H` gates, `L` is the canonical phase-term count after aggregation, and `t` is the
-number of `√T` parities surviving a given Pauli query.
+number of `√T` parities surviving a given Pauli query. Each mask occupies
+`W = max(1, ceil(m/64))` machine words. The expectation costs below assume a single
+branch. Its first query also builds the affine factorization and phase tables in
+`O((n m + L) W + n)` word operations.
 
 | Operation | Cost | Exponential Parameter |
 |:----------|:-----|:----------------------|
-| Pauli expectation `⟨P⟩` (level-3 phases) | `O(m³/64 + L m)` per query after cached `O(n m²/64)` factorization | *(none)* |
-| Pure `Z`-type Pauli expectation (after `final_h`) | `O(n)` direct parity check | *(none)* |
-| Pauli expectation `⟨P⟩` (level-4 `√T` present) | Form construction plus `2^t` Gauss sums | `t` = surviving `√T` parities |
+| Pauli expectation `⟨P⟩` (level-3 phases) | `O((n + m² + L m) W)` per cached query | *(none)* |
+| Pure `Z`-type Pauli after conjugating by `final_h` | `O(n W)` cached parity check | *(none)* |
+| Pauli expectation `⟨P⟩` (level-4 `√T` present) | Binary solves and `2^g` products, or `2^t` Gauss sums | `g` coupled relations, or `t` surviving parities |
 | Sparse `statevector` | `2^m` per branch before `final_h`; sparse butterfly per `final_h` qubit | `m` = odd leading-`H` count |
-| Single `amplitude` `⟨w\|ψ⟩` | `2^k` | `k = m − rank(pinning)` |
+| Single `amplitude` `⟨w\|ψ⟩` | Solve the GF(2) constraints, then sum `2^k` terms per feasible branch | `k = m − rank(pinning)` |
 | Trailing `final_h` layer | Pauli conjugation (`X ↔ Z`, `Y ↦ −Y`) | *(none)* |
 | Mid-circuit `H` gates | `2^h` monomial branches | `h` = mid-circuit `H` count |
+
+For `t ≥ 8`, the evaluator tries to express the quadratic phase using the
+surviving masks. A second binary solve selects the terms that contribute to
+the expectation. Only the `g` relations left after grouping disjoint supports
+need explicit enumeration. The current heuristics allow up to 16 coupled
+relations and an estimated 32 MiB for raw equation and kernel masks. If the
+fit fails or a limit is exceeded, the fallback can still take exponential time
+and requires `t < 63` on 64-bit systems. See [the worked example](docs/src/manual/hadamards.md).
+
+With mid-circuit `H` gates, the first expectation query builds a sparse statevector
+before `final_h`. This requires `n ≤ 62` on a 64-bit system and at most `2^24` stored
+entries during construction. Individual `amplitude` queries still work on wider registers.
 
 ## Supported Gates
 
@@ -140,13 +155,18 @@ amplitude(sim, [1, 0, 1])            # ⟨101|ψ⟩ (same as amplitude(sim, 5))
 s_rt = simulate([("H", 1)], [("rT", 1)])
 expect(s_rt, ("X", 1))               # cos(π/8) ≈ 0.9239
 
+# All 64 odd parities flip, but the X expectation factors completely.
+independent = simulate([(:H, q) for q in 1:64], [(:rT, q) for q in 1:64])
+expect(independent, "X"^64)           # cos(π/8)^64
+
 # Mid-circuit H expands via H = (X + Z)/√2 (capped by max_h = 12)
 s_mh = simulate([("H", 1)], [("CX", [1, 2]), ("T", 2), ("H", 2), ("CZ", [1, 2])])
 expect(s_mh, "ZZ")
 ```
 
-Default safety guards: `max_cccz = 4`, `max_ccs = 8`, `max_h = 12`, `max_nonzeros = 2^24`,
-and `max_terms = 2^24`. All can be overridden via keyword arguments.
+`simulate` defaults to `max_cccz = 4`, `max_ccs = 8` and `max_h = 12`. The separate
+`statevector` and `amplitude` calls accept `max_nonzeros` and `max_terms` respectively,
+both defaulting to `2^24`.
 
 ### OpenQASM 2.0
 
@@ -172,7 +192,7 @@ available in the **[PhasePoly.jl documentation](https://aydindeger.github.io/Pha
 - [Observables & Amplitudes](https://aydindeger.github.io/PhasePoly.jl/dev/manual/observables/) — `expect`, `single_qubit_expectations`, `amplitude`, `statevector`
 - [Hadamard Layers & Level-4 Phases](https://aydindeger.github.io/PhasePoly.jl/dev/manual/hadamards/) — `final_h`, mid-circuit `H`, `rT`/`CT`/`CCS`/`CCCZ`
 - [OpenQASM 2.0](https://aydindeger.github.io/PhasePoly.jl/dev/manual/qasm/) — `load_qasm`, `parse_qasm`, angle parser
-- [Mathematical Foundations](https://aydindeger.github.io/PhasePoly.jl/dev/theory/) — canonical phase polynomials, exact iterative `ℤ₄` Gauss sums, `√T` branching
+- [Mathematical Foundations](https://aydindeger.github.io/PhasePoly.jl/dev/theory/) — canonical phase polynomials, `ℤ₄` Gauss sums and level-4 parity relations
 - [Examples](https://aydindeger.github.io/PhasePoly.jl/dev/examples/) & [API Reference](https://aydindeger.github.io/PhasePoly.jl/dev/api/)
 
 To build the documentation locally:
@@ -191,9 +211,9 @@ Runnable scripts live in [`examples/`](examples) (`julia --project=. examples/1_
 | `1_statevector.jl` | Materialising a sparse statevector and inspecting nonzeros |
 | `2_expectations.jl` | Single-qubit, single-term, list, and full-string Pauli expectations |
 | `3_input_states.jl` | Preparing `\|0⟩`, `\|1⟩`, `\|±⟩`, `\|±i⟩`, `T\|+⟩`, `√T\|+⟩`, and entangled inputs |
-| `4_root_t.jl` | Level-4 `√T = P(π/8)` phases and Bell-pair correlators |
+| `4_root_t.jl` | Level-4 phases, Bell-pair correlators and 80 odd terms on disjoint triples |
 | `5_load_qasm.jl` | Loading and parsing OpenQASM 2.0 circuits and rejecting unsupported input |
-| `6_random_circuit.jl` | Random monomial circuits on `\|+…+⟩` and `√T`-branching scaling |
+| `6_random_circuit.jl` | Random monomial circuits on `\|+…+⟩` and Pauli expectations |
 | `7_final_hadamard.jl` | Trailing `H · D · H` layer via `final_h` and individual amplitudes |
 | `8_physical_measures.jl` | Recipes for probabilities, correlators, entropies, magic, and a 65-qubit CCZ star |
 | `9_code_compiled_reference.jl` | `[[8,3,2]]` cube-code logical `CCZ`, signed logical Paulis, and DFE reference ([arXiv:2607.08396](https://arxiv.org/abs/2607.08396)) |

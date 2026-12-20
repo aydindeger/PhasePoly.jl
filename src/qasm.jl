@@ -20,24 +20,29 @@ end
 
 @inline _peek(p::_AngleParser) = p.pos <= p.len ? Char(codeunit(p.src, p.pos)) : '\0'
 
-function _parse_expr!(p::_AngleParser, raw::AbstractString)::Float64
+const _ANGLE_TOL = 1e-12  # in units of the gate's angle step
+
+# Keep extra precision until the angle is converted to an integer gate
+# count. In Float64, for example, 1e16 + pi/4 - 1e16 loses the rotation.
+function _parse_expr!(p::_AngleParser, raw::AbstractString)::BigFloat
     val = _parse_term!(p, raw)
     while true
         _skip_ws!(p)
         ch = _peek(p)
-        if ch == '+'
+        if ch == '+' || ch == '-'
             p.pos += 1
-            val += _parse_term!(p, raw)
-        elseif ch == '-'
-            p.pos += 1
-            val -= _parse_term!(p, raw)
+            rhs = _parse_term!(p, raw)
+            # Even BigFloat can lose a whole gate when very large terms cancel.
+            max(eps(val), eps(rhs)) <= _ANGLE_TOL * (π / 8) ||
+                throw(ArgumentError("insufficient precision for angle: $raw"))
+            val = ch == '+' ? val + rhs : val - rhs
         else
             return val
         end
     end
 end
 
-function _parse_term!(p::_AngleParser, raw::AbstractString)::Float64
+function _parse_term!(p::_AngleParser, raw::AbstractString)::BigFloat
     val = _parse_unary!(p, raw)
     while true
         _skip_ws!(p)
@@ -48,7 +53,7 @@ function _parse_term!(p::_AngleParser, raw::AbstractString)::Float64
         elseif ch == '/'
             p.pos += 1
             denom = _parse_unary!(p, raw)
-            denom == 0.0 && throw(ArgumentError("division by zero in angle: $raw"))
+            iszero(denom) && throw(ArgumentError("division by zero in angle: $raw"))
             val /= denom
         else
             return val
@@ -56,7 +61,7 @@ function _parse_term!(p::_AngleParser, raw::AbstractString)::Float64
     end
 end
 
-function _parse_unary!(p::_AngleParser, raw::AbstractString)::Float64
+function _parse_unary!(p::_AngleParser, raw::AbstractString)::BigFloat
     _skip_ws!(p)
     ch = _peek(p)
     if ch == '+'
@@ -84,7 +89,7 @@ function _match_pi!(p::_AngleParser)
     return false
 end
 
-function _parse_atom!(p::_AngleParser, raw::AbstractString)::Float64
+function _parse_atom!(p::_AngleParser, raw::AbstractString)::BigFloat
     _skip_ws!(p)
     ch = _peek(p)
     if ch == '('
@@ -95,28 +100,34 @@ function _parse_atom!(p::_AngleParser, raw::AbstractString)::Float64
         p.pos += 1
         return val
     end
-    _match_pi!(p) && return Float64(π)
+    _match_pi!(p) && return BigFloat(π)
 
     # Floating-point literal (digits, optional decimal point, optional exponent).
     m = match(r"^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", SubString(p.src, p.pos))
     m === nothing && throw(ArgumentError("cannot parse angle: $raw"))
-    val = parse(Float64, m.match)
+    val = parse(BigFloat, m.match)
     p.pos += ncodeunits(m.match)
 
     # Allow implicit multiplication before `pi`, e.g. `2pi/3`.
     _skip_ws!(p)
-    _match_pi!(p) && (val *= Float64(π))
+    _match_pi!(p) && (val *= π)
     return val
 end
 
-function _parse_angle(str::AbstractString)::Float64
+function _parse_angle(str::AbstractString, divisor::Int)
     isascii(str) || throw(ArgumentError("cannot parse angle: $str"))
     p = _AngleParser(str)
     val = _parse_expr!(p, str)
     _skip_ws!(p)
     p.pos > p.len || throw(ArgumentError("cannot parse angle: $str"))
     isfinite(val) || throw(ArgumentError("non-finite angle: $str"))
-    return val
+    units = val * divisor / π
+    abs(units) <= 1e15 || throw(ArgumentError("phase angle is too large: $str"))
+    k = round(Int64, units)
+    # Allow roundoff in decimal literals exported by circuit generators.
+    abs(units - k) <= _ANGLE_TOL ||
+        throw(ArgumentError("phase angle $str is not a multiple of π/$divisor"))
+    return k
 end
 
 # ---------------------------------------------------------------------
@@ -157,13 +168,7 @@ const _CPHASE_DECOMP = (
 
 # `rz(θ) = e^{-iθ/2} · p(θ)` is 4π-periodic; with `rz = true`, emit the exact
 # half-angle global phase as `(:GP, [mod(-cr, 32)])` so amplitudes match standard rz.
-function _phase_gates(θ::Float64, q::Int; rz::Bool = false)
-    c = θ / (π / 8)
-    abs(c) <= 1e15 || throw(ArgumentError("phase angle $θ on qubit $(q - 1) is too large"))
-    cr = round(Int64, c)
-    abs(c - cr) <= 1e-9 ||
-        throw(ArgumentError("phase angle $θ on qubit $(q - 1) is not a multiple of π/8"))
-
+function _phase_gates(cr::Int64, q::Int; rz::Bool = false)
     out = Tuple{Symbol,Vector{Int}}[(g, [q]) for g in _PHASE1_DECOMP[mod(cr, 16) + 1]]
     if rz
         gp = Int(mod(-cr, 32))
@@ -172,13 +177,7 @@ function _phase_gates(θ::Float64, q::Int; rz::Bool = false)
     return out
 end
 
-function _cphase_gates(θ::Float64, qs::Vector{Int})
-    c = θ / (π / 4)
-    abs(c) <= 1e15 || throw(ArgumentError("controlled phase angle $θ is too large"))
-    cr = round(Int64, c)
-    abs(c - cr) <= 1e-9 ||
-        throw(ArgumentError("controlled phase angle $θ is not a multiple of π/4"))
-
+function _cphase_gates(cr::Int64, qs::Vector{Int})
     return Tuple{Symbol,Vector{Int}}[(g, copy(qs)) for g in _CPHASE_DECOMP[mod(cr, 8) + 1]]
 end
 
@@ -198,10 +197,8 @@ function _emit_qasm_gate(name::AbstractString, param::Union{AbstractString,Nothi
         length(qs) == arity ||
             throw(ArgumentError("QASM gate $name expects $arity qubit(s), got $(length(qs))"))
         allunique(qs) || throw(ArgumentError("QASM gate $name needs distinct qubits"))
-        θ = _parse_angle(param)
-        lname == "rz" && return _phase_gates(θ, qs[1]; rz = true)
-        lname == "cp" && return _cphase_gates(θ, qs)
-        return _phase_gates(θ, qs[1])
+        lname == "cp" && return _cphase_gates(_parse_angle(param, 4), qs)
+        return _phase_gates(_parse_angle(param, 8), qs[1]; rz = lname == "rz")
     end
 
     param !== nothing && throw(ArgumentError("QASM gate $name does not take a parameter"))
@@ -277,17 +274,20 @@ Parse an OpenQASM 2.0 program string into `(n, gates)`, where `gates` is a
 preserve idle register qubits).  See [`load_qasm`](@ref) for supported constructs.
 """
 function parse_qasm(text::AbstractString)
-    cleaned = replace(text, r"//[^\r\n]*" => "")
+    cleaned = rstrip(replace(text, r"//[^\r\n]*" => ""))
+    endswith(cleaned, ';') || throw(ArgumentError("QASM statements must end with a semicolon"))
 
     n = 0
     qreg = ""
+    registers = Set{String}()
     gates = Tuple{Symbol,Vector{Int}}[]
 
-    for raw in split(cleaned, ';')
+    for (i, raw) in enumerate(split(cleaned, ';'))
         st = strip(raw)
         isempty(st) && continue
 
         if occursin(r"^OPENQASM\b", st)
+            i == 1 || throw(ArgumentError("OPENQASM header must be the first statement"))
             occursin(r"^OPENQASM\s+2\.0$", st) ||
                 throw(ArgumentError("only OpenQASM 2.0 is supported: $st"))
             continue
@@ -295,9 +295,19 @@ function parse_qasm(text::AbstractString)
             occursin(r"^include\s+\"qelib1\.inc\"$", st) ||
                 throw(ArgumentError("unsupported QASM include: $st"))
             continue
-        elseif occursin(r"^creg\b", st)
-            occursin(r"^creg\s+\w+\s*\[\s*[1-9]\d*\s*\]$", st) ||
-                throw(ArgumentError("cannot parse creg declaration: $st"))
+        elseif occursin(r"^(?:qreg|creg)\b", st)
+            m = match(r"^(qreg|creg)\s+([A-Za-z][A-Za-z0-9_]*)\s*\[\s*([1-9]\d*)\s*\]$", st)
+            m === nothing && throw(ArgumentError("cannot parse register declaration: $st"))
+            kind, name, digits = m.captures
+            name in registers && throw(ArgumentError("duplicate register name: $name"))
+            push!(registers, name)
+            regsize = tryparse(Int, digits)
+            regsize !== nothing || throw(ArgumentError("register size must fit in Int: $st"))
+            if kind == "qreg"
+                isempty(qreg) || throw(ArgumentError("only one quantum register is supported"))
+                qreg = String(name)
+                n = regsize
+            end
             continue
         elseif occursin(r"^barrier\b", st)
             n > 0 || throw(ArgumentError("qreg must be declared before a barrier"))
@@ -318,16 +328,6 @@ function parse_qasm(text::AbstractString)
             throw(ArgumentError("nonunitary QASM instructions are not supported: $st"))
         elseif occursin(r"^if\b", st)
             throw(ArgumentError("classical control (`if`) is not supported: $st"))
-        elseif occursin(r"^qreg\b", st)
-            m = match(r"^qreg\s+(\w+)\s*\[\s*(\d+)\s*\]$", st)
-            m === nothing && throw(ArgumentError("cannot parse qreg declaration: $st"))
-            isempty(qreg) || throw(ArgumentError("only one quantum register is supported"))
-            qreg = String(m.captures[1])
-            n_parsed = tryparse(Int, m.captures[2])
-            n_parsed !== nothing && n_parsed > 0 ||
-                throw(ArgumentError("qreg size must be a positive Int: $st"))
-            n = n_parsed
-            continue
         end
 
         n > 0 || throw(ArgumentError("qreg must be declared before gates"))

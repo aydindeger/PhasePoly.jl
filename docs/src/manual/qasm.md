@@ -52,7 +52,9 @@ sim = simulate(psi, circuit; n = max(np, nc))
 
 ### Structural Statements
 
-- `OPENQASM 2.0;` (optional; other versions are rejected)
+End each statement with a semicolon. Register names must be distinct and begin with a letter.
+
+- `OPENQASM 2.0;` (optional, must come first if present)
 - `include "qelib1.inc";` (optional; other includes are rejected)
 - Single `qreg <name>[<n>];` declaration (`n >= 1`)
 - `creg <name>[<k>];` declarations (validated and ignored)
@@ -67,16 +69,22 @@ sim = simulate(psi, circuit; n = max(np, nc))
 - **Root-`T` aliases**: `roott`, `sqrtt`, `t^(1/2)` and daggers `roottdg`, `sqrttdg`,
   `t^(-1/2)`, `tdg^(1/2)`.
 - **Single-qubit phase gates**: `p(θ)`, `u1(θ)`, `phase(θ)`, and `rz(θ)` whenever ``\theta``
-  is an integer multiple of ``\pi/8``. Each residue mod ``2\pi`` is decomposed into at most
-  two canonical gates (e.g., `p(-pi/8)` emits `[(:rTdg, [q])]`, `p(-pi/4)` emits
-  `[(:Tdg, [q])]`).
+  is an integer multiple of ``\pi/8``. The phase on ``|1\rangle`` takes at most two
+  canonical gates. For instance, `p(-pi/8)` emits `[(:rTdg, [q])]`. An `rz` rotation
+  can also emit a global phase.
 - **Controlled phase gate**: `cp(θ)` whenever ``\theta`` is an integer multiple of ``\pi/4``
   (e.g., `cp(-pi/4)` emits `[(:CTdg, qs)]`).
 - **Angle expressions**: Supports `+`, `-`, `*`, `/`, unary `+`/`-`, nested parentheses,
   floating-point literals, `pi` (case-insensitive), and implicit `pi` multiplication such as
-  `2pi`.
+  `2pi`. The parser evaluates expressions with `BigFloat` and accepts angles within
+  ``10^{-12}`` of an integer in units of the gate's step (``\pi/8`` or ``\pi/4``).
+  Use expressions such as `pi/4` to avoid rounding in decimal input.
 
 ### Global Phase of `rz(θ)` vs `p(θ)`
+
+Since ``R_z(\theta)=e^{-i\theta/2}P(\theta)``, `rz(3*pi/8) q[0];` emits
+`(:T, [1])`, `(:rT, [1])` and `(:GP, [29])`. The `:GP` payload gives the global
+phase in units of ``\pi/16``, with ``-3\equiv 29\pmod{32}``. It carries no qubit index.
 
 ```@example qasm_rz
 using PhasePoly

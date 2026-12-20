@@ -12,6 +12,8 @@
 # - Every term with `⟨α, a'⟩ = 0` cancels identically.
 # - Each surviving even term (`e_α ∈ 1..7`) contributes `(π/2) e_α ⟨α, x⟩ - (π/4) e_α`,
 #   which is already quadratic over Z_4.
+# - For many surviving terms, first try summing over binary parity relations
+#   using _parity_sum. Otherwise, use the following expansion.
 # - Each surviving √T term (`o_α = 1`) contributes `(π/4) ⟨α, x⟩ - π/8`, branched
 #   via `e^{i (π/4) b} = (1/2) Σ_{y ∈ {0,1}} (1 + (-1)^y ζ_8) (-1)^{y b}`, which
 #   shifts only the linear vector `v` (by +2 mod 4) without altering `U`.
@@ -63,15 +65,14 @@ function _build_evaluator(sim::BranchSumState)
 end
 
 function _get_evaluator(sim::AbstractPhasePolyState)
-    ev = sim._eval[]
-    ev !== nothing && return ev
+    # Synchronize reads too, since another thread may still be publishing the cache.
     return lock(sim._lock) do
-        ev2 = sim._eval[]
-        if ev2 === nothing
-            ev2 = _build_evaluator(sim)
-            sim._eval[] = ev2
+        ev = sim._eval[]
+        if ev === nothing
+            ev = _build_evaluator(sim)
+            sim._eval[] = ev
         end
-        return ev2
+        return ev
     end
 end
 
@@ -82,6 +83,93 @@ end
     r == 1 && return -imag(z)
     r == 2 && return -real(z)
     return imag(z)
+end
+
+# Try to absorb the quadratic Z4 phase into the t surviving parity angles.
+# Let B[i,j] be bit i of parity j. Adding i^parity_j toggles its diagonal
+# and every pair in its support. Solve B diag(p) B' = U + diag(v) over GF(2).
+# The leftover even linear coefficients give a single Pauli sign character.
+function _parity_sum(survs::Vector{M}, v, U, k8, ::Type{T}) where {M,T}
+    t = length(survs)
+    B = fill(zero(T), length(v))
+    for (j, mask) in enumerate(sort(survs))
+        for_each_bit(mask) do i
+            B[i] = setbit(B[i], j)
+        end
+    end
+
+    rows = T[]
+    rhs = Bool[]
+    for i in eachindex(B)
+        if iszero(B[i])
+            (isodd(v[i]) || !iszero(U[i])) && return nothing
+            continue
+        end
+        for j in 1:i
+            pair = B[i] & B[j]
+            bit = i == j ? isodd(v[i]) : hasbit(U[i], j)
+            if iszero(pair)
+                bit && return nothing  # unmatched quadratic term: use Gauss sums
+            else
+                push!(rows, pair)
+                push!(rhs, bit)
+            end
+        end
+    end
+    ok, p, _ = _solve_gf2(rows, rhs, t)
+    ok || return nothing
+
+    # For theta_j = (1 + 2p_j) pi/8, the parity contributes
+    # cos(theta_j) - i sin(theta_j) (-1)^parity_j. Averaging over inputs
+    # retains exactly the choices z satisfying Bz = residual sign mask.
+    residual = [isodd((Int(v[i]) - count_ones(B[i] & p)) ÷ 2) for i in eachindex(B)]
+    ok, offset, kernel = _solve_gf2(B, residual, t)
+    ok || return 0.0 + 0.0im
+    return _sum_parity_weights(p, offset, kernel, t, k8)
+end
+
+function _sum_parity_weights(p, offset, kernel::Vector{T}, t, k8) where {T}
+    # Disjoint relations can be summed independently after fixing the others.
+    # This includes a few global checks plus many independent local checks.
+    occupied = zero(T)
+    groups = Vector{Int}[]
+    coupled = T[]
+    for h in sort!(kernel; by=count_ones)
+        if iszero(h & occupied)
+            push!(groups, bitlist(h, t))
+            occupied = occupied | h
+        else
+            push!(coupled, h)
+        end
+    end
+    # Bound speculative work. A failed shortcut leaves the Gauss path intact.
+    length(coupled) > 16 && return nothing
+    singles = [j for j in 1:t if !hasbit(occupied, j)]
+    angles = [_CIS_PI8[hasbit(p, j) ? 4 : 2] for j in 1:t]
+    weight(j, b) = b ? complex(0.0, -imag(angles[j])) : complex(real(angles[j]))
+    total = 0.0 + 0.0im
+    for y in 0:((1 << length(coupled)) - 1)
+        z = offset
+        for (i, h) in enumerate(coupled)
+            isodd(y >> (i - 1)) && (z = z ⊻ h)
+        end
+        term = 1.0 + 0.0im
+        for j in singles
+            term *= weight(j, hasbit(z, j))
+        end
+        for group in groups
+            a = b = 1.0 + 0.0im
+            for j in group
+                bit = hasbit(z, j)
+                a *= weight(j, bit)
+                b *= weight(j, !bit)
+            end
+            term *= a + b
+        end
+        total += term
+    end
+    # Absorbing i^parity shifts the constant by +pi/4 for each selected mask.
+    return _CIS_PI4[mod(k8 + count_ones(p), 8) + 1] * total
 end
 
 function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::BitVector,
@@ -136,13 +224,25 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
         parity_and(α, ap) && push!(survs, α)
     end
 
+    teff = length(survs)
+    # Try the parity sum before the fallback's integer index guard. Skip the
+    # solves for small expansions or over 32 MiB of raw equation/kernel masks.
+    if teff >= 8
+        mask_words = (ev.m * (ev.m + 1) ÷ 2 + teff) * cld(teff, 64)
+        if mask_words <= 2^22
+            result = _parity_sum(survs, v, U, k8, mask_type(teff))
+            if result !== nothing
+                return Float64(fh_sign) * _real_ipow(n_y, result) + 0.0
+            end
+        end
+    end
+
     active = BitVector(undef, ev.m)
     if isempty(survs)
         raw = _eval_gauss_z4!(v, U, active, k8)
     else
-        teff = length(survs)
         teff < Sys.WORD_SIZE - 1 ||
-            error("too many surviving sqrt(T) terms ($teff); exact branching would require 2^$teff Gauss sums")
+            error("too many surviving sqrt(T) terms ($teff) for the fallback: explicit branching would require 2^$teff Gauss sums")
 
         v_buf = Vector{UInt8}(undef, ev.m)
         U_buf = Vector{M}(undef, ev.m)
@@ -250,8 +350,8 @@ once in a term list; the list specifies a tensor product, not a sequence of Paul
 multiplications.
 
 For a single-branch ([`AffinePhaseState`](@ref)) state, expectations are evaluated
-directly from the phase-polynomial representation via Gauss sums (with a cached
-affine factorization) and never materialise a statevector.  For a multi-branch
+using parity relations or Gauss sums with a cached affine factorization.
+Neither calculation materialises a statevector.  For a multi-branch
 ([`BranchSumState`](@ref)) state, the pre-`final_h` sparse branch-sum statevector
 is built and cached on first expectation call (subject to the same size guards as
 [`statevector`](@ref)).

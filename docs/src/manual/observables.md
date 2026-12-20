@@ -49,7 +49,9 @@ For an [`AffinePhaseState`](@ref), the first call to [`expect`](@ref) or
 [`single_qubit_expectations`](@ref) computes and caches the GF(2) pivot factorization of the
 affine map ``A`` together with the split even / ``\sqrt{T}`` phase tables. Subsequent
 expectation calls on the same `sim` reuse this cached evaluator with no repeated matrix
-inversion.
+inversion. For level-4 phases, the surviving parities depend on the observable.
+Both functions perform the [parity calculation](@ref parity-example) for each eligible
+query using these cached tables.
 
 For a [`BranchSumState`](@ref) (when mid-circuit `H` gates are present), the first expectation
 call materialises and caches the pre-`final_h` sparse branch-sum statevector.

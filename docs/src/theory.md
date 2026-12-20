@@ -34,8 +34,9 @@ where:
 - ``\varphi(x)`` is stored in **canonical single-parity (Fourier) form**:
   ```math
   \varphi(x) = \frac{\pi}{8} \sum_{\alpha \in \mathbb{F}_2^m \setminus \{0\}}
-      c_\alpha \langle \alpha, x \rangle \pmod{2\pi}, \qquad c_\alpha \in \{1, \dots, 15\}.
+      c_\alpha \langle \alpha, x \rangle \pmod{2\pi}, \qquad c_\alpha \in \{0, \dots, 15\}.
   ```
+  Only masks with nonzero coefficients are stored.
 - ``g \in \mathbb{Z}_{32}`` tracks the exact global phase in ``\pi/16`` units.
 
 Because ``x`` is restricted to the ``m`` free ``|+\rangle`` variables from the start, any
@@ -86,11 +87,12 @@ Evaluating ``\langle \phi | X_a Z_c | \phi \rangle`` gives
     \langle A x \oplus b \mid A y \oplus b \oplus a \rangle.
 ```
 
-Since ``A`` has full column rank ``m``, the inner product is nonzero if and only if
-``A a' = a`` has a (unique) solution ``a' \in \mathbb{F}_2^m``, in which case
-``x = y \oplus a'``. We precompute a pivot factorization ``A_P^{-1}`` of ``A`` once per state
-in ``O(n m^2 / 64)`` so each query solves ``a' = A_P^{-1} a_P`` and checks the ``n - m``
-non-pivot rows directly.
+The basis states overlap exactly when ``A(x \oplus y) = a``. Since ``A`` has full column
+rank, the equation ``A a' = a`` has at most one solution. If none exists the expectation
+vanishes. Otherwise only the pairs with ``x = y \oplus a'`` contribute.
+Each mask occupies ``W=\max(1,\lceil m/64\rceil)`` machine words. Inverting the pivot
+submatrix ``A_P`` once costs ``O(nmW)`` word operations. Each query then computes
+``a' = A_P^{-1} a_P`` and checks the ``n - m`` non-pivot rows directly.
 
 When feasible, setting ``u = A^\top c = \bigoplus_{q : c_q = 1} \text{mask}_q`` and
 ``b_c = \langle b, c \rangle`` yields
@@ -105,7 +107,8 @@ Two immediate simplifications follow:
 
 1. **Pure ``Z``-type observables (``a' = 0``)**: ``\varphi(y) - \varphi(y) = 0``, so all
    phases cancel identically (even level-4 phases!) and the expectation equals
-   ``(-1)^{b_c} \cdot \mathbf{1}[u = 0]`` in ``O(n)`` time.
+   ``(-1)^{b_c} \cdot \mathbf{1}[u = 0]``. Combining up to ``n`` row masks costs
+   ``O(nW)`` word operations after the factorization.
 2. **Phase difference of canonical parities**: Split each coefficient as
    ``c_\alpha = 2 e_\alpha + o_\alpha`` with ``e_\alpha \in \{0, \dots, 7\}`` (level-3 even
    part) and ``o_\alpha \in \{0, 1\}`` (level-4 ``\sqrt{T}`` part). For every parity
@@ -138,12 +141,20 @@ every level-3 Pauli expectation reduces to a normalized ``\mathbb{Z}_4`` quadrat
 ```math
 \mathcal{G}(v, U, k_8)
 = e^{i \frac{\pi}{4} k_8} \cdot 2^{-m} \sum_{y \in \{0,1\}^m}
-    i^{\kappa + v^\top y + 2 y^\top U y},
+    i^{\kappa + v^\top y + 2\sum_{a < b} U_{ab} y_a y_b},
 ```
 
-where ``v \in \mathbb{Z}_4^m`` and ``U \in \mathbb{F}_2^{m \times m}`` is symmetric with zero
-diagonal (stored as fixed-width bitmask rows). Eliminating an active variable ``y_k`` with
-quadratic neighborhood ``P = \{j \neq k : U_{jk} = 1\}`` splits into two exact cases:
+where ``v \in \mathbb{Z}_4^m`` stores the linear coefficients. The constant ``\kappa``
+starts at zero and collects constant terms modulo four during elimination.
+The symmetric binary matrix ``U`` has zero diagonal and records each pair in both rows
+so the solver can find the neighbours of either variable. The sum counts each pair once.
+
+For example, take just one pair ``U_{12}=U_{21}=1`` with all other terms zero.
+Its phase ``i^{2y_1y_2}`` changes sign only for ``y_1=y_2=1``, so the normalized
+sum is ``(1+1+1-1)/4=1/2``. Counting the pair twice would erase that sign.
+
+To eliminate ``y_k``, let ``P=\{j \neq k : U_{jk}=1\}`` be its neighbours and
+``\ell_P(y)=\bigoplus_{j\in P}y_j`` their parity. There are two cases.
 
 1. **Even ``v_k = 2h`` (``h \in \{0, 1\}``)**:
    ```math
@@ -167,10 +178,69 @@ quadratic neighborhood ``P = \{j \neq k : U_{jk} = 1\}`` splits into two exact c
 
 Consequently, every quadratic Gauss sum over ``\{0,1\}^m`` is **either identically ``0`` or
 exactly ``2^{-r/2} e^{i (\pi/4) \phi}``** for integers ``r \ge 0`` and ``\phi \in \{0,\dots,7\}``.
-Tracking ``(r, \phi)`` in exact integer arithmetic eliminates floating-point accumulation error
-and prevents overflow/underflow even for ``m > 1000`` qubits.
+Tracking ``(r, \phi)`` with integers avoids forming ``2^m`` during elimination.
+The final conversion to `ComplexF64` can still round very small values to zero.
 
-## 4. Level-4 (``\sqrt{T}``) Branching
+## 4. Level-4 phases
+
+### [Summing over parity relations](@id parity-sum)
+
+The input bits are uniform. A factor ``(-1)^{w^\top y}`` therefore averages to zero
+unless ``w=0``. The evaluator uses this fact to select contributing products before
+summing them.
+
+Let the columns of the binary matrix ``B`` be the ``t`` surviving odd masks and
+write ``b_j=\langle\alpha_j,y\rangle`` modulo two. Start with ``v,U,k_8`` from
+Section 3, including the Pauli sign. First find a binary vector ``p`` satisfying
+
+```math
+B\operatorname{diag}(p)B^\top = U+\operatorname{diag}(v\bmod 2)
+\quad\text{over }\mathbb F_2.
+```
+
+By the XOR identity in Section 3, a selected mask contributes one linear
+coefficient to each bit in its support and a quadratic coefficient of two
+to each pair. The off-diagonal equations match the quadratic part. The
+diagonal equations ensure that ``v-Bp`` is even. Define the residual sign
+mask ``r=(v-Bp)/2\bmod 2``, using ordinary integer arithmetic before reduction.
+
+Each selected factor ``i^{b_j}`` combines with the odd phase. With
+``\theta_j=(1+2p_j)\pi/8``, the resulting identity is
+
+```math
+i^{p_j b_j}e^{i\pi(2b_j-1)/8}
+= e^{i\pi p_j/4}
+\left[\cos\theta_j-i\sin\theta_j(-1)^{b_j}\right].
+```
+
+Let ``z_j=1`` select the sine term. The remaining sign is
+``(-1)^{(Bz+r)^\top y}``. Averaging gives the following expression for
+the raw ``X_aZ_c`` expectation before restoring the Pauli convention for `Y`.
+
+```math
+e^{i\pi(k_8+\sum_j p_j)/4}
+\sum_{z:\,Bz=r}\ \prod_{j=1}^t
+\begin{cases}
+\cos\theta_j & z_j=0,\\
+-i\sin\theta_j & z_j=1.
+\end{cases}
+```
+
+If the first system has no solution, the evaluator uses the Gauss sum expansion
+below. If the first system is solved but ``Bz=r`` has no solution, the expectation
+is zero. Otherwise the solutions are one offset plus combinations of a basis of
+``\ker B``. Each basis vector toggles a group of factors whose parity masks XOR to zero.
+
+The evaluator considers these vectors in increasing order of Hamming weight,
+keeping disjoint supports and setting aside the overlapping vectors. For each
+assignment of the ``g`` remaining choices, each disjoint group contributes the
+sum of its two possible products. This takes ``O(t2^g)`` arithmetic operations
+after the binary solves. The greedy grouping depends on the basis. It need
+not minimize ``g``. The identity is exact and the implementation evaluates
+products and sums in `ComplexF64`. See [the example](@ref parity-example) for
+the selection heuristics and the limits on explicit enumeration.
+
+### Explicit Gauss sum expansion
 
 Each surviving odd parity ``\alpha_j`` (``j = 1, \dots, t``) contributes
 ``\frac{\pi}{8}(2\langle \alpha_j, y \rangle - 1) = \frac{\pi}{4}\langle \alpha_j, y \rangle - \frac{\pi}{8}``.

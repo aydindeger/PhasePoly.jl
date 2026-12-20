@@ -1,10 +1,9 @@
 # =====================================================================
-#  6_random_circuit.jl -- generate random monomial circuits on |+...+>,
-#                         and see how the √T-branching cost scales
+#  6_random_circuit.jl -- Pauli expectations on a random monomial circuit
 #
-#  `random_circuit(n, ngates)` returns (psi, circuit) ready for `simulate`.
-#  The cost of an expectation is set by `t` = the number of √T terms that
-#  survive the measured Pauli (cost 2^t), NOT by the raw gate count.
+#  Each query can flip a different set of odd parities. Relations among
+#  them may permit a factored sum. The fallback uses 2^t Gauss sums for
+#  t surviving odd parities.
 # =====================================================================
 using PhasePoly
 using Random
