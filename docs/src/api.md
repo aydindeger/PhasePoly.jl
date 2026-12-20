@@ -22,6 +22,7 @@ simulate
 AbstractPhasePolyState
 AffinePhaseState
 BranchSumState
+ContractionState
 ```
 
 ## Observables, Amplitudes & Statevector

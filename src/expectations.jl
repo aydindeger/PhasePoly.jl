@@ -1,4 +1,4 @@
-# Pauli expectation value evaluators (cached per simulator state).
+# Pauli expectations for affine-phase and branch-sum states.
 #
 # For a single affine-phase branch |φ⟩ = 2^{-m/2} Σ_x e^{i φ(x)} |A x ⊕ b⟩,
 # a Pauli observable P = i^{#(a∧c)} X_a Z_c satisfies:
@@ -13,8 +13,8 @@
 # - Each surviving even term (`e_α ∈ 1..7`) contributes `(π/2) e_α ⟨α, x⟩ - (π/4) e_α`,
 #   which is already quadratic over Z_4.
 # - For many surviving terms, first try summing over binary parity relations
-#   using _parity_sum, then look for pairs with a common XOR. Otherwise,
-#   use the following expansion.
+#   using _parity_sum, then look for pairs with a common XOR. If both fail,
+#   contract 20 or more surviving parities and expand smaller sets as follows.
 # - Each surviving √T term (`o_α = 1`) contributes `(π/4) ⟨α, x⟩ - π/8`, branched
 #   via `e^{i (π/4) b} = (1/2) Σ_{y ∈ {0,1}} (1 + (-1)^y ζ_8) (-1)^{y b}`, which
 #   shifts only the linear vector `v` (by +2 mod 4) without altering `U`.
@@ -54,7 +54,7 @@ function _build_evaluator(sim::AffinePhaseState{M}) where {M}
     end
 
     return _SingleBranchEvaluator{M}(
-        sim.n, s.m, s.rows, pivot_qubits, inv_cols, nonpivot_qubits,
+        sim.n, s.m, s, pivot_qubits, inv_cols, nonpivot_qubits,
         even_masks, even_coeffs, roott_masks,
     )
 end
@@ -228,7 +228,7 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
         x_bits[ev.pivot_qubits[j]] && (ap = ap ⊻ ev.inv_cols[j])
     end
     @inbounds for q in ev.nonpivot_qubits
-        parity_and(ev.rows[q].mask, ap) == x_bits[q] || return 0.0
+        parity_and(ev.state.rows[q].mask, ap) == x_bits[q] || return 0.0
     end
 
     # Compute u = Aᵀ c and b_c = ⟨b, c⟩.
@@ -236,7 +236,7 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
     bc = false
     @inbounds for q in 1:ev.n
         if z_bits[q]
-            r = ev.rows[q]
+            r = ev.state.rows[q]
             u = u ⊻ r.mask
             bc = bc ⊻ r.flip
         end
@@ -273,7 +273,7 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
     end
 
     teff = length(survs)
-    # Try the parity sum before the fallback's integer index guard.
+    # Try the cheaper parity sums before eliminating variables.
     if teff >= 8
         result = _parity_sum(survs, v, U, k8, mask_type(teff), scale_exp)
         if result === nothing
@@ -288,15 +288,16 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
         if result !== nothing
             return Float64(fh_sign) * _real_ipow(n_y, result) + 0.0
         end
+        # Avoid a million or more explicit Gauss sums after the cheap tests.
+        if teff >= 20
+            return _contract_pauli(ev.state, z_bits, n_y, fh_sign, ap, M[], _DEFAULT_WIDTH, scale_exp)
+        end
     end
 
     active = BitVector(undef, ev.m)
     if isempty(survs)
         raw = _eval_gauss_z4!(v, U, active, k8, scale_exp)
     else
-        teff < Sys.WORD_SIZE - 1 ||
-            error("too many surviving sqrt(T) terms ($teff) for the fallback: explicit branching would require 2^$teff Gauss sums")
-
         v_buf = Vector{UInt8}(undef, ev.m)
         U_buf = Vector{M}(undef, ev.m)
         acc = ComplexF64(0.0)
@@ -428,13 +429,20 @@ term such as `("X", 1)` or `(:Y, 2)`, or an iterable of terms such as
 once in a term list; the list specifies a tensor product, not a sequence of Pauli
 multiplications.
 
-For a single-branch ([`AffinePhaseState`](@ref)) state, expectations are evaluated
-using parity relations or Gauss sums with a cached affine factorization.
-Neither calculation materialises a statevector. For a [`BranchSumState`](@ref)
+For an [`AffinePhaseState`](@ref), the evaluator caches the affine factorization.
+If the parity shortcuts fail, fewer than 20 surviving odd parities use explicit
+Gauss sums. Larger sets use contraction with a width limit of 16.
+These calculations avoid materialising a statevector.
+
+For a [`BranchSumState`](@ref)
 with `h` internal Hadamards, the evaluator normally caches the sparse sum before
 `final_h`. If the register exceeds the index limit or the branches together
 cover more than `2^24` distinct basis states before interference, it sums
 `2^h` single-branch Pauli expectations using auxiliary qubits.
+
+For a [`ContractionState`](@ref), each query solves the data constraints and
+sums all auxiliary contributions jointly. An error reports when the greedy
+elimination exceeds `max_width`. Set this limit when calling [`simulate`](@ref).
 """
 function expect(sim::AbstractPhasePolyState, pauli::AbstractString)
     n = sim.n
@@ -494,7 +502,8 @@ end
     single_qubit_expectations(sim) -> (X, Y, Z)
 
 Return `⟨X_q⟩`, `⟨Y_q⟩`, and `⟨Z_q⟩` for every qubit `q = 1:sim.n` as a
-`NamedTuple` of `Vector{Float64}`s, reusing the cached expectation evaluator.
+`NamedTuple` of `Vector{Float64}`s. Each Pauli obeys the same limits as
+[`expect`](@ref). For a [`ContractionState`](@ref) each has its own elimination order.
 """
 function single_qubit_expectations(sim::AbstractPhasePolyState)
     n = sim.n

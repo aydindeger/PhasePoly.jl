@@ -117,6 +117,13 @@ end
 _amplitude_raw(sim::AffinePhaseState, wb::BitVector, max_terms::Integer) =
     _amplitude_sum(sim.state, sim.final_h_bits, wb, max_terms)
 
+# Project auxiliary wires onto plus. Their additional H normalizations cancel
+# the lift's success amplitude, leaving just the data final_h count below.
+function _amplitude_raw(sim::ContractionState, wb::BitVector, max_terms::Integer)
+    h = sim.state.n - sim.n
+    return _amplitude_sum(sim.state, vcat(sim.final_h_bits, trues(h)), vcat(wb, falses(h)), max_terms)
+end
+
 function _amplitude_raw(sim::BranchSumState, wb::BitVector, max_terms::Integer)
     acc = ComplexF64(0.0)
     for st in sim.branches
@@ -135,9 +142,10 @@ layer applied), without materialising the full statevector.
 (`bit q - 1` = qubit `q`) or as a length-`n` string/vector of `0`/`1` entries
 (entry `q` = qubit `q`).
 
-Non-`final_h` output bits impose linear GF(2) constraints on the `m` free `|+⟩`
-variables, reducing the sum to `2^k` terms where `k = m - rank`.  `max_terms`
-caps `2^k` per monomial branch before enumeration.
+Let `m` count the prepared plus bits and `r` be the binary rank of the data
+constraints outside `final_h`. A feasible monomial branch sums `2^(m-r)` terms.
+For a [`ContractionState`](@ref) with `h` internal Hadamards the auxiliary
+inputs give `2^(m+h-r)` terms. `max_terms` caps this count before enumeration.
 """
 function amplitude(sim::AbstractPhasePolyState, w; max_terms::Integer = 1 << 24)
     _check_positive_int(max_terms, "max_terms")

@@ -3,10 +3,9 @@
 # =====================================================================
 # A final H layer is the IQP / "Clifford-magic sandwich" structure:
 #   |ψ⟩ = H_final · D · H_init |0…0⟩,   D diagonal (here degree ≤ 2).
-# Unlike a *mid-circuit* H it never triggers the 2^h branching, but the two output
-# paths differ in cost:
-#   • Pauli expectations are FREE -- the final H just conjugates the observable (X<->Z),
-#     evaluated on the pre-H state without extra branches (surviving t can change);
+# The final layer adds no branches or auxiliary bits.
+#   • Pauli queries conjugate the observable (X<->Z, Y->-Y) and evaluate it
+#     on the pre-H state. The number of surviving odd parities can change.
 #   • an amplitude ⟨w|ψ⟩ costs 2^k, k = m - rank of the constraints the fixed output
 #     bits impose on the |+⟩ variables -- here final_h is on every qubit, so k = m = 3
 #     and each amplitude sums over the full 2^3 support.

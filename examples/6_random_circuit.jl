@@ -3,7 +3,7 @@
 #
 #  Each query can flip a different set of odd parities. Relations among
 #  them may permit a factored sum. The fallback uses 2^t Gauss sums for
-#  t surviving odd parities.
+#  t < 20 surviving odd parities and bounded-width contraction otherwise.
 # =====================================================================
 using PhasePoly
 using Random

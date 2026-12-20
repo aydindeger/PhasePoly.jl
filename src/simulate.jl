@@ -27,17 +27,28 @@ function _apply_program!(s::MonomialState, prog::Vector{Tuple{Symbol,Vector{Int}
 end
 
 """
-    simulate(psi, circuit; n = nothing, max_cccz = 4, max_ccs = 8, max_h = 12, final_h = Int[])
+    simulate(psi, circuit; n = nothing, max_cccz = 4, max_ccs = 8, max_h = nothing,
+             max_width = nothing, final_h = Int[])
     simulate(program; kwargs...)
 
 Build the compact simulator state for `circuit` run after the state-preparation
 program `psi`.  The one-argument form is equivalent to `simulate(program, [])`.
 
-All `H` gates in `psi` must appear at its start (before any non-identity gates);
-repeated leading `H` gates on the same qubit cancel in pairs.  `H` gates in
-`circuit` expand via `H = (X + Z)/√2` into a [`BranchSumState`](@ref) of `2^h`
-monomial branches (capped by `max_h`).  Circuits without mid-circuit `H` return
-an [`AffinePhaseState`](@ref).
+All `H` gates in `psi` must precede any non-identity gates. Repeated leading
+Hadamards on the same qubit cancel in pairs. The default representation
+depends on the number `h` of `H` gates in `circuit`.
+
+* `h = 0` gives an [`AffinePhaseState`](@ref).
+* `1 ≤ h ≤ 12` gives a [`BranchSumState`](@ref) with `2^h` branches.
+* `h > 12` gives a [`ContractionState`](@ref) with `h` auxiliary bits.
+
+Set `max_width` to a nonnegative integer to request contraction directly for
+any `h`. It limits the number of remaining neighbours of each eliminated
+binary variable. Automatic contraction allows 16. [`expect`](@ref) checks
+this limit separately for each observable.
+
+Setting `max_h` alone keeps explicit branch expansion for internal Hadamards.
+An explicit `max_h` rejects larger counts even if `max_width` is also set.
 
 `n` is the total number of qubits and is inferred from the largest qubit index
 when omitted.  `max_cccz` and `max_ccs` cap the counts of `CCCZ` and `CCS`/`CCSdg`
@@ -51,11 +62,13 @@ Pauli conjugation (`X ↔ Z`, `Y ↦ -Y`), while [`amplitude`](@ref) and
 [`statevector`](@ref) evaluate the post-`final_h` state.
 """
 function simulate(psi, circuit; n::Union{Integer,Nothing} = nothing,
-                  max_cccz::Integer = 4, max_ccs::Integer = 8, max_h::Integer = 12,
+                  max_cccz::Integer = 4, max_ccs::Integer = 8,
+                  max_h::Union{Nothing,Integer} = nothing, max_width::Union{Nothing,Integer} = nothing,
                   final_h = Int[])
     _check_nonneg_int(max_cccz, "max_cccz")
     _check_nonneg_int(max_ccs, "max_ccs")
-    _check_nonneg_int(max_h, "max_h")
+    isnothing(max_h) || _check_nonneg_int(max_h, "max_h")
+    isnothing(max_width) || _check_nonneg_int(max_width, "max_width")
 
     p = _parse_program(psi)
     c = _parse_program(circuit)
@@ -95,6 +108,16 @@ function simulate(psi, circuit; n::Union{Integer,Nothing} = nothing,
     M = mask_type(length(free_qubits))
 
     hpos = findall(g -> g[1] === :H, c)
+    h = length(hpos)
+    if !isnothing(max_h) && h > max_h
+        error("circuit has $h mid-circuit H gate(s) but max_h=$max_h")
+    end
+    if !isnothing(max_width) || (isnothing(max_h) && h > 12)
+        width = _as_int_index(something(max_width, _DEFAULT_WIDTH), "max_width")
+        # Up to h extra coordinates parameterise the bra's free shifts.
+        free, st = _lift_hadamards(nq, free_qubits, decor, c, h, h)
+        return ContractionState(nq, plus, fh, fh_bits, free, st, width)
+    end
     if isempty(hpos)
         st = new_monomial_state(M, nq, free_qubits)
         _apply_program!(st, decor)
@@ -102,10 +125,6 @@ function simulate(psi, circuit; n::Union{Integer,Nothing} = nothing,
         return AffinePhaseState(nq, plus, fh, fh_bits, free_qubits, st)
     end
 
-    h = length(hpos)
-    h <= max_h || error(
-        "circuit has $h mid-circuit H gate(s) but max_h=$max_h; the state " *
-        "becomes a sum of 2^$h branches — refusing to run. Pass `max_h=$h` (or higher) to override.")
     h < Sys.WORD_SIZE - 1 ||
         error("2^$h Hadamard branches exceed the supported Int index range")
 
@@ -143,12 +162,10 @@ end
 
 # CZ followed by SWAP with a fresh |+⟩ ancilla implements H/√2 when
 # the ancilla is projected onto |+⟩. Defer all projections to readout.
-function _postselected_evaluator(nq::Int, plus::BigInt, free_qubits::Vector{Int},
-                                 decor::Vector{Tuple{Symbol,Vector{Int}}},
-                                 circuit::Vector{Tuple{Symbol,Vector{Int}}}, h::Int)
+function _lift_hadamards(nq, free_qubits, decor, circuit, h, extra_bits = 0)
     n = nq + h
     free = [free_qubits; (nq + 1):n]
-    st = new_monomial_state(mask_type(length(free)), n, free)
+    st = new_monomial_state(mask_type(length(free) + extra_bits), n, free)
     _apply_program!(st, decor)
     anc = nq
     for (g, qs) in circuit
@@ -160,6 +177,12 @@ function _postselected_evaluator(nq::Int, plus::BigInt, free_qubits::Vector{Int}
             apply!(st, g, qs)
         end
     end
+    return free, st
+end
+
+function _postselected_evaluator(nq, plus, free_qubits, decor, circuit, h)
+    free, st = _lift_hadamards(nq, free_qubits, decor, circuit, h)
+    n = st.n
     if nq < Sys.WORD_SIZE - 1 && length(free_qubits) <= 24
         # The data rows of the lifted map span the union of branch supports
         # before interference. Retain the sparse path when overlap makes it fit.

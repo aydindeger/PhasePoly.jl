@@ -42,7 +42,7 @@ end
 struct _SingleBranchEvaluator{M}
     n::Int
     m::Int
-    rows::Vector{AffineParity{M}}
+    state::MonomialState{M}
     pivot_qubits::Vector{Int}
     inv_cols::Vector{M}
     nonpivot_qubits::Vector{Int}
@@ -62,10 +62,31 @@ end
     AbstractPhasePolyState
 
 Abstract supertype of simulator states returned by [`simulate`](@ref):
-[`AffinePhaseState`](@ref) for single-branch (no mid-circuit `H`) circuits, and
-[`BranchSumState`](@ref) for circuits containing mid-circuit `H` gates.
+[`AffinePhaseState`](@ref), [`BranchSumState`](@ref) and [`ContractionState`](@ref).
 """
 abstract type AbstractPhasePolyState end
+
+"""
+    ContractionState <: AbstractPhasePolyState
+
+One affine phase polynomial with a fresh auxiliary bit per internal Hadamard.
+Pauli queries sum over the auxiliary bits by bounded-width variable elimination.
+`n` counts data qubits only. The lifted `state` and `free_qubits` include auxiliaries.
+"""
+struct ContractionState{M} <: AbstractPhasePolyState
+    n::Int
+    plus::BigInt
+    final_h::BigInt
+    final_h_bits::BitVector
+    free_qubits::Vector{Int}
+    state::MonomialState{M}
+    max_width::Int
+end
+
+function Base.show(io::IO, sim::ContractionState)
+    print(io, "ContractionState(n=", sim.n, ", auxiliaries=", sim.state.n - sim.n,
+          ", max_width=", sim.max_width, ")")
+end
 
 """
     AffinePhaseState{M} <: AbstractPhasePolyState

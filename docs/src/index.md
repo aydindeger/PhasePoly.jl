@@ -10,7 +10,8 @@ CurrentModule = PhasePoly
 `SWAP`), diagonal phase gates up to level 4 of the Clifford hierarchy (`Z`, `S`, `T`, `rT`,
 `CZ`, `CS`, `CT`, `CCZ`, `CCS`, `CCCZ`), and Hadamard layers. For a single branch it tracks the
 affine map and phase polynomial on the ``m`` free ``|+\rangle`` qubits. It evaluates Pauli
-expectations using parity relations or quadratic Gauss sums without forming a statevector.
+expectations using parity relations, quadratic Gauss sums or
+[bounded-width contraction](@ref contraction) without forming a statevector.
 The affine map and phase coefficients use exact integer arithmetic. Amplitudes and
 expectations use `ComplexF64` and `Float64`, so the results are subject to roundoff.
 
@@ -19,7 +20,7 @@ expectations use `ComplexF64` and `Float64`, so the results are subject to round
 
 ## Key Capabilities
 
-- **Polynomial-time Pauli expectations for level-3 circuits**: Evaluate single-qubit and
+- **Polynomial-time Pauli expectations for a level-3 affine phase state**. Evaluate single-qubit and
   arbitrary multi-qubit Pauli expectations ``\langle P \rangle`` via cached GF(2) affine
   factorization and exact ``\mathbb{Z}_4`` Gauss sums — scaling cleanly past ``n = 64``
   qubits where a ``2^n`` basis index cannot even fit in a 64-bit integer.
@@ -29,8 +30,8 @@ expectations use `ComplexF64` and `Float64`, so the results are subject to round
 - **Zero-branch trailing Hadamard layers (`final_h`)**: Supports IQP / ``H \cdot D \cdot H``
   circuits by conjugating Pauli observables (`X ↔ Z`, `Y ↦ -Y`), plus direct single-amplitude
   queries ``\langle w | \psi \rangle`` without materialising the full statevector.
-- Every `H` in the **circuit body** expands via ``H = (X + Z)/\sqrt{2}``. Passing
-  ``h`` such gates gives a `BranchSumState` with ``2^h`` branches (guarded by `max_h`).
+- By default up to 12 **internal Hadamards** use branch expansion. Larger
+  counts use [bounded-width contraction](@ref contraction).
   Put preparation Hadamards at the start of `psi`.
 - **Exact global phase tracking & OpenQASM 2.0**: Tracks global phases in exact ``\pi/16``
   units (`Y = i X Z`, `rz(θ) = e^{-i\theta/2} p(\theta)`), and parses OpenQASM 2.0 files or
@@ -88,28 +89,35 @@ amplitude(sim, 0b101)
 
 ## Cost Summary
 
-Throughout the documentation, ``n`` denotes the total number of qubits, ``m`` the number of
-qubits with an odd count of leading `H` gates, ``L`` the number of canonical phase-polynomial
-terms after parity aggregation, and ``t`` the number of ``\sqrt{T}`` parities surviving a
-given Pauli query. Each mask occupies ``W=\max(1,\lceil m/64\rceil)`` machine words.
-The expectation costs below assume a single branch. Its first query also builds
+Here ``n`` counts data qubits, ``m`` counts qubits with an odd number of leading
+Hadamards, and ``h`` counts Hadamards in `circuit`. On a single branch, ``L`` counts
+phase terms after aggregation and ``t`` counts ``\sqrt{T}`` parities surviving a Pauli query.
+Each single-branch mask occupies ``W=\max(1,\lceil m/64\rceil)`` machine words.
+The first query on an [`AffinePhaseState`](@ref) builds
 the affine factorization and phase tables in ``O((nm+L)W+n)`` word operations.
 
 | Operation | Complexity | Exponential Parameter |
 |:----------|:-----------|:----------------------|
-| Pauli expectation ``\langle P \rangle`` (level 3) | ``O((n+m^2+Lm)W)`` per cached query | *(none)* |
-| Pure ``Z``-type Pauli after conjugating by `final_h` | ``O(nW)`` cached parity check | *(none)* |
-| Pauli expectation ``\langle P \rangle`` (level 4 present) | Binary solves and ``2^g`` products, four Gauss sums for paired masks, or ``2^t`` Gauss sums | ``g`` coupled relations, or ``t`` surviving parities |
-| Full sparse `statevector` | ``2^m`` per branch before `final_h`; sparse butterfly per `final_h` qubit | ``m`` = odd leading-`H` count |
-| Single `amplitude` ``\langle w \| \psi \rangle`` | Solve the GF(2) constraints, then sum ``2^k`` terms per feasible branch | ``k = m - \operatorname{rank}(\text{pinning})`` |
+| Level-3 Pauli query on one branch | ``O((n+m^2+Lm)W)`` per cached query | *(none)* |
+| Pure ``Z``-type Pauli on one branch after `final_h` conjugation | ``O(nW)`` cached parity check | *(none)* |
+| Level-4 Pauli query on one branch | Binary solves and ``2^g`` products, four Gauss sums for paired masks, or a fallback chosen by ``t`` | ``g`` coupled relations, ``t`` for explicit sums, or contraction width |
+| Pauli contraction | Up to ``2^{w+1}`` entries in one elimination step | ``w`` = largest number of remaining neighbours |
+| Sparse `statevector` | Enumerate paths before `final_h`, then apply the sparse Hadamard layer | ``m`` bits per branch or ``m+h`` for `ContractionState` |
+| Single `amplitude` | Sum ``2^k`` terms after solving the binary constraints | ``k`` = free bits remaining after fixing the output |
 | Trailing `final_h` layer | Pauli conjugation (`X ↔ Z`, `Y ↦ -Y`) for expectations | *(none)* |
-| Mid-circuit `H` gates | ``2^h`` monomial branches | ``h`` = mid-circuit `H` count |
+| Mid-circuit `H` gates (branch expansion) | ``2^h`` monomial branches | ``h`` = mid-circuit `H` count |
 
 For the parity sum, ``g`` counts the relations left after selecting a
 set with disjoint supports. The single-branch evaluator chooses the method per observable.
-See [the worked example and limits](@ref parity-example).
+If the [parity shortcuts](@ref parity-example) fail, it uses ``2^t`` Gauss sums
+for ``t<20`` and contraction for ``t\geq20``.
 
-With mid-circuit `H` gates, the first expectation query normally caches a sparse
+A [`ContractionState`](@ref) handles all internal Hadamards jointly. This is
+the default above 12 internal Hadamards. Pass `max_width` to [`simulate`](@ref)
+to select it directly. The [worked example](@ref contraction) explains why two
+observables on the same state can need different widths.
+
+For a `BranchSumState`, the first expectation query normally caches a sparse
 statevector before `final_h`. If ``n>62`` on a 64-bit system or the branches
 together cover more than ``2^{24}`` distinct basis states before interference,
 the evaluator uses one auxiliary qubit per internal Hadamard and sums ``2^h``

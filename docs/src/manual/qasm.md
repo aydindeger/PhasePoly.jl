@@ -45,8 +45,9 @@ sim = simulate(psi, circuit; n = max(np, nc))
 !!! tip "Circuits with interior Hadamards"
     Passing `gates` as the single argument `simulate(gates; n = n)` requires all `h` gates
     to lead (forming the preparation layer). If your QASM file contains mid-circuit `h` gates,
-    split off any leading preparation gates into `psi` and pass the remainder as `circuit`
-    (or pass `simulate([], gates; n = n)` to branch over every `h`).
+    split off the leading preparation into `psi` and pass the remainder as `circuit`.
+    In `simulate([], gates; n = n)` every `h` counts as an internal Hadamard.
+    By default, more than 12 select [bounded-width contraction](@ref contraction).
 
 ## Supported QASM Subset
 

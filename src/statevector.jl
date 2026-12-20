@@ -5,16 +5,16 @@ function _check_statevector_basis(n::Int)
         error("statevector length 2^$n exceeds Int; use amplitude for larger n, or expect on an AffinePhaseState")
 end
 
-function _statevector_branch(s::MonomialState{M}, max_nonzeros::Integer) where {M}
-    _check_statevector_basis(s.n)
+function _statevector_branch(s::MonomialState{M}, max_nonzeros::Integer, n::Int = s.n) where {M}
+    _check_statevector_basis(n)
     m = s.m
     (big(1) << m) <= max_nonzeros ||
         error("the statevector has 2^$m nonzero amplitudes, exceeding max_nonzeros=$max_nonzeros")
 
-    # Since `n < Sys.WORD_SIZE - 1` (at most 62 on 64-bit), `m <= 62` so `M === Bits{1}`
-    # and every mask fits in a single `UInt64`.
-    row_masks = UInt64[r.mask.c[1] for r in s.rows]
-    row_flips = Bool[r.flip for r in s.rows]
+    m < Sys.WORD_SIZE - 1 || error("2^$m statevector paths exceed the supported Int index range")
+    # All active input bits fit in one word, including any lifted inputs.
+    row_masks = UInt64[s.rows[q].mask.c[1] for q in 1:n]
+    row_flips = Bool[s.rows[q].flip for q in 1:n]
     masks, coeffs = _compact_phase(s)
     phase_masks = UInt64[mk.c[1] for mk in masks]
 
@@ -27,7 +27,7 @@ function _statevector_branch(s::MonomialState{M}, max_nonzeros::Integer) where {
     @inbounds for i in 0:(nz - 1)
         x = UInt64(i)
         label = 0
-        for q in 1:s.n
+        for q in 1:n
             bit = isodd(count_ones(row_masks[q] & x)) ⊻ row_flips[q]
             bit && (label |= 1 << (q - 1))
         end
@@ -38,7 +38,13 @@ function _statevector_branch(s::MonomialState{M}, max_nonzeros::Integer) where {
         idxs[i + 1] = label + 1
         vals[i + 1] = nrm * _CIS_PI8[(ph & 15) + 1]
     end
-    return sparsevec(idxs, vals, 1 << s.n)
+    return sparsevec(idxs, vals, 1 << n)
+end
+
+# Omitting auxiliary output bits makes sparsevec sum all paths reaching
+# each data string, implementing the unnormalised plus projections.
+function _phi_statevector(sim::ContractionState; max_nonzeros::Integer = 1 << 24)
+    return dropzeros!(_statevector_branch(sim.state, max_nonzeros, sim.n))
 end
 
 # Pre-`final_h` statevector |φ⟩ (also used by `_BranchSumEvaluator`).
@@ -119,6 +125,8 @@ A single affine-phase branch before `final_h` has exactly `2^m` nonzeros, where
 `m` is the number of qubits with an odd count of leading `H` gates.  Mid-circuit
 `H` branch sums and a `final_h` layer can change the support; `max_nonzeros`
 guards each branch, the accumulated branch sum, and every qubit step of `final_h`.
+For a [`ContractionState`](@ref) with `h` internal Hadamards, `max_nonzeros` also
+limits the `2^(m+h)` paths before merging identical data outputs.
 
 Use [`expect`](@ref) or [`single_qubit_expectations`](@ref) when you only need
 Pauli expectations (single-branch states never materialise the statevector), or

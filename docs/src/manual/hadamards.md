@@ -45,8 +45,9 @@ sim     = simulate(psi, circuit; final_h = [1, 2, 3])
   (``H X H = Z``, ``H Z H = X``, ``H Y H = -Y``) with **zero extra branches**. Note that
   swapping ``X \leftrightarrow Z`` on `final_h` qubits can change which ``\sqrt{T}`` parities
   survive when level-4 gates are present.
-- **Amplitudes**: `amplitude(sim, w)` sums over the ``2^k`` subspace compatible with the
-  non-`final_h` bits, with ``k = m`` when `final_h` covers every qubit.
+- **Amplitudes**. When `final_h` covers every qubit, `amplitude(sim, w)`
+  sums over all free inputs. The example above has three free bits, giving
+  eight terms. A [`ContractionState`](@ref) also includes auxiliary inputs.
 - **Statevectors**: `statevector(sim)` applies `final_h` qubit-by-qubit using a sparse
   Hadamard butterfly, cancelling exact zeros at each step and enforcing `max_nonzeros`.
 
@@ -64,9 +65,16 @@ sim     = simulate(psi, circuit; final_h = [1, 2, 3])
 
 ### 3. Mid-Circuit Hadamards (`circuit`)
 
-Any `H` gate in `circuit` is expanded via ``H = (X + Z)/\sqrt{2}``, turning a circuit with
-``h`` mid-circuit `H` gates into a [`BranchSumState`](@ref) holding ``2^h`` affine-phase
-branches:
+PhasePoly counts every `H` in `circuit`, including one at the start of this
+argument. Leading `H` gates in `psi` and gates in `final_h` are excluded.
+
+| Internal Hadamards ``h`` | Default result of [`simulate`](@ref) |
+|---|---|
+| 0 | [`AffinePhaseState`](@ref) |
+| 1–12 | [`BranchSumState`](@ref) with ``2^h`` branches |
+| 13 or more | [`ContractionState`](@ref) with ``h`` auxiliary bits |
+
+With one internal Hadamard, the identity ``H=(X+Z)/\sqrt{2}`` gives two branches.
 
 ```@example midh
 using PhasePoly
@@ -84,12 +92,10 @@ sim     = simulate(psi, circuit)
 )
 ```
 
-- Because branch count scales as ``2^h``, `simulate` enforces `max_h = 12` by default; pass
-  `max_h = ...` to override.
-- For [`BranchSumState`](@ref), `expect` and `single_qubit_expectations` normally cache
-  the sparse statevector before `final_h`, with a limit of ``2^{24}`` entries throughout
-  construction. The `max_nonzeros` keyword on `statevector` applies only to that call.
-  `amplitude` sums each branch independently.
+For a [`BranchSumState`](@ref), `expect` and `single_qubit_expectations` normally cache
+the sparse statevector before `final_h`, with a limit of ``2^{24}`` entries throughout
+construction. The `max_nonzeros` keyword on `statevector` applies only to that call.
+`amplitude` sums each branch independently.
 
 When ``n>62`` on a 64-bit system or the branches together cover more than
 ``2^{24}`` distinct basis states before interference, expectations use a
@@ -110,6 +116,91 @@ an internal Hadamard on a fresh qubit gives two disjoint supports of size
 ``2^{24}``. Their union has ``2^{25}`` strings. Acting on an existing plus
 qubit gives two overlapping supports with just ``2^{24}`` distinct strings.
 Interference can further reduce the final support.
+
+## [Bounded-width contraction](@id contraction)
+
+Consider a chain of 70 qubits. Prepare each qubit in ``|+\rangle``, apply
+`rT` followed by `H` on every site, then apply `CZ` between neighbours.
+The Hadamards are internal because the entangling layer follows them.
+PhasePoly stores one auxiliary bit for each of the 70 gates and sums their
+contributions jointly when you call `expect`.
+
+```@example chain
+using PhasePoly
+n = 70
+psi = [(:H, q) for q in 1:n]
+body = vcat([(:rT, q) for q in 1:n], psi, [(:CZ, [q, q+1]) for q in 1:n-1])
+sim = simulate(psi, body)
+```
+
+Before the `CZ` gates, each qubit has ``\langle Z\rangle=\cos(\pi/8)``
+and ``\langle Y\rangle=-\sin(\pi/8)``. The `CZ` layer commutes with the
+product of all ``Z`` operators. Conjugating ``Y_1`` back through the same
+layer gives ``Y_1 Z_2``. The state before that layer is a product, so both
+predictions follow from the single-qubit values.
+
+```@example chain
+all_z = expect(sim, "Z"^n)
+y1 = expect(sim, (:Y, 1))
+@assert all_z ≈ cospi(1/8)^n
+@assert y1 ≈ -sinpi(1/8) * cospi(1/8)
+(all_z=all_z, y1=y1)
+```
+
+### What sets the width?
+
+For each Pauli, PhasePoly solves the binary equations matching the data
+outputs of the bra and ket. The auxiliary outputs are free. Subtracting the
+two phases cancels unchanged terms. Expanding each remaining XOR gives a
+coefficient ``(-2)^{k-1}`` for a product of ``k`` bits. In units of
+``\pi/8`` the coefficients are taken modulo 16, so only products of up to
+four bits remain.
+
+Each product gives a small table of phases. PhasePoly picks a bit with the
+fewest remaining neighbours, multiplies the tables containing it and sums
+over its two values. With ``w`` neighbours this step needs a table of
+``2^{w+1}`` entries. Integer coefficients of the sixteenth roots of unity
+keep cancellations exact until the final conversion.
+
+For a small example, `CCZ` on three plus qubits assigns the sign
+``(-1)^{x_1x_2x_3}``. The identity observable cancels that sign completely.
+Flipping bit 1 with ``X_1`` leaves ``(-1)^{x_2x_3}``. Eliminating bit 2
+requires keeping bit 3, so the width is one. The four assignments give
+three plus signs and one minus sign, hence ``\langle X_1\rangle=1/2``.
+
+```@example width
+using PhasePoly
+psi = [(:H, q) for q in 1:3]
+body = [(:CCZ, [1, 2, 3])]
+sim = simulate(psi, body; max_width=1)
+identity_value = expect(sim, "III")
+x1 = expect(sim, "XII")
+@assert identity_value == 1 && x1 == 0.5
+(identity=identity_value, x1=x1)
+```
+
+With `max_width=0` the identity still succeeds, while `expect(sim, "XII")`
+raises a width error. PhasePoly checks the width at query time.
+
+### Choosing limits
+
+- Leave `max_h` and `max_width` unset for automatic selection. The automatic
+  contraction limit is 16 neighbours. A single-branch query can also reach
+  contraction through the [level-4 fallback](@ref parity-example).
+- Set `max_width` to request contraction directly for any number of internal
+  Hadamards. Increasing the limit by one doubles the largest allowed
+  elimination table. The greedy order can exceed the limit even when a
+  better order exists.
+- Setting `max_h` alone keeps explicit branch expansion for internal Hadamards.
+  Raising it can allocate ``2^h`` branches. With both keywords, `simulate`
+  checks the `max_h` cap first and then selects contraction.
+- Phase expansion has a separate 64 MiB estimated term budget. Increasing
+  `max_width` leaves this budget unchanged. The tables and integer
+  coefficients require additional memory.
+
+Only Pauli expectations use contraction. For a lifted state, `max_nonzeros`
+limits the number of paths before summing over auxiliary outputs, and
+`max_terms` bounds the free assignments in an amplitude query.
 
 ## Level-4 Phases (`√T` Rung)
 
@@ -204,9 +295,9 @@ value
 ```
 
 The shared parity calculation uses four Gauss sums.
-If no pairing exists the original expansion takes ``2^t`` Gauss sums. Queries
-with ``t<8`` use that expansion directly. The expansion requires ``t<63`` on a
-64-bit system and can become expensive well before this limit.
+If no pairing exists, the evaluator uses ``2^t`` Gauss sums for ``t<20``
+and [bounded-width contraction](@ref contraction) for larger sets.
+Queries with ``t<8`` use the Gauss sums directly.
 
 Separately, `simulate` checks raw gate counts before processing any observables.
 The defaults are `max_cccz=4` and `max_ccs=8`. You can pass larger values

@@ -58,6 +58,12 @@ For a [`BranchSumState`](@ref), the evaluator normally caches the sparse sum bef
 caches the affine factorization of the circuit with auxiliary qubits described
 under [Hadamard Layers & Level-4 Phases](@ref).
 
+For a [`ContractionState`](@ref), each query reuses the compiled phase polynomial
+and solves the binary constraints for the requested Pauli. The surviving terms
+determine the [elimination order and width](@ref contraction) for that query.
+If you need just one single-qubit value, `expect` avoids computing the other
+``3n-1`` values, some of which may exceed the width limit.
+
 ## Single-Qubit Expectations (`single_qubit_expectations`)
 
 [`single_qubit_expectations`](@ref) computes ``\langle X_q \rangle``, ``\langle Y_q \rangle``,
@@ -100,10 +106,18 @@ marker = simulate([("X", 1)]; n = 3)
 
 ### Cost and `max_terms` Guard
 
-Non-`final_h` output bits impose linear GF(2) constraints on the ``m`` free variables,
-reducing the amplitude sum to ``2^k`` terms where ``k = m - \operatorname{rank}``. Without
-`final_h`, every feasible basis state has ``k = 0`` (a single evaluation). A `final_h` layer
-on all qubits imposes no constraints, leaving ``k = m``.
+Output bits outside `final_h` impose binary linear constraints. Let ``r`` be
+their rank. A feasible amplitude sums over ``2^k`` assignments.
+
+| Representation | Free bits after imposing constraints |
+|:---|:---|
+| [`AffinePhaseState`](@ref) or each branch of [`BranchSumState`](@ref) | ``k=m-r`` |
+| [`ContractionState`](@ref) | ``k=m+h-r`` |
+
+Here ``m`` counts the plus bits from preparation and ``h`` counts internal
+Hadamards. In a contraction state each internal Hadamard adds a free input
+bit. Its auxiliary output is summed over, so even with an empty `final_h`
+several assignments can contribute to one amplitude.
 
 Within each branch, the possible phases occur in opposite pairs. `amplitude`
 counts the two signs of each pair in integers before converting the sum to
@@ -111,6 +125,18 @@ counts the two signs of each pair in integers before converting the sum to
 
 By default, `amplitude` refuses to enumerate more than `max_terms = 1 << 24` terms per branch;
 pass `amplitude(sim, w; max_terms = ...)` to override.
+
+For example, two Hadamards on one qubit return it to ``|0\rangle``. In the
+auxiliary representation there are four paths in total. Two paths reach each
+data output. They add for ``|0\rangle`` and cancel for ``|1\rangle``.
+
+```@example paths
+using PhasePoly
+sim = simulate([(:H, 1)], [(:H, 1)]; max_width=1)
+@assert amplitude(sim, 0; max_terms=2) == 1
+@assert amplitude(sim, 1; max_terms=2) == 0
+statevector(sim; max_nonzeros=4)
+```
 
 ## Sparse Statevector (`statevector`)
 
@@ -138,6 +164,9 @@ idx, vals = findnz(ψ)
 `statevector(sim; max_nonzeros = 1 << 24)` raises an error when:
 
 - `sim.n >= Sys.WORD_SIZE - 1` (`n > 62` on 64-bit systems), because ``2^n`` overflows `Int`.
+- For a [`ContractionState`](@ref), the ``2^{m+h}`` paths exceed `max_nonzeros`
+  or the `Int` index range. PhasePoly checks this before merging paths with
+  the same data output, even if the final vector has only one nonzero entry.
 - A single branch has ``2^m > \text{max\_nonzeros}``, a mid-circuit-`H` branch sum exceeds
   `max_nonzeros`, or any qubit step of the sparse `final_h` Hadamard butterfly exceeds
   `max_nonzeros`.

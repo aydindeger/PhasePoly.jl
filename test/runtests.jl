@@ -585,16 +585,17 @@ end
         @test singles.Z[1] == 0.0
 
         # An extra T on x1 cannot be absorbed into the 64 masks above.
-        # The explicit fallback must still reject an overflowing branch count.
+        # Conditioning on x1 leaves 64 independent one-bit averages.
         push!(gates, (:T, [1]))
-        @test_throws ErrorException expect(simulate(prep, gates), (:X, 1))
+        fringe = cospi(1/4) * cospi(1/8)^64
+        @test expect(simulate(prep, gates), (:X, 1)) ≈ fringe rtol=1e-13
 
         # With an internal H, the auxiliary-X term for I or X₁ has
         # an isolated sign. Z₁ still asks for the original hard X₁ query.
         wide_h = simulate(prep, vcat(gates, [(:H, [1])]))
         @test expect(wide_h, "I"^65) == 1.0
         @test expect(wide_h, (:X, 1)) == 0.0
-        @test_throws ErrorException expect(wide_h, (:Z, 1))
+        @test expect(wide_h, (:Z, 1)) ≈ fringe rtol=1e-13
 
         # All 64 pairs share f=x65. If f=0 the phases cancel, otherwise
         # each X contributes cos(π/4). A mid-H can bias f without changing
@@ -851,8 +852,33 @@ end
         @test isapprox(expect(sim2, "Z"), dense_expect(ψr2, "Z"); atol = 1e-10)
 
         @test simulate([("H", [1]), ("H", [2])], [("CZ", [1, 2])]) isa AffinePhaseState
-        @test_throws ErrorException simulate([("H", [1])], [("H", [1]) for _ in 1:13])
+        many = simulate([("H", [1])], [("H", [1]) for _ in 1:13])
+        @test many isa ContractionState
+        @test expect(many, "Z") == 1
         @test_throws ErrorException simulate([("H", [1])], [("H", [1]) for _ in 1:3]; max_h = 2)
+    end
+
+    @testset "bounded-width contraction" begin
+        # More H gates than can be enumerated with a machine-word index.
+        prep = [(:H, q) for q in 1:70]
+        sim = simulate(prep, [ [(:rT, q) for q in 1:70]; prep ])
+        @test expect(sim, "Z"^70) ≈ cospi(1/8)^70 rtol=1e-13
+        @test expect(sim, "I"^70) == 1
+        @test_throws ErrorException statevector(sim)
+        @test_throws ErrorException amplitude(sim, 0)
+
+        # X on one CCZ input leaves a quadratic sign on the other two.
+        gates = [(:CCZ, [1,2,3])]
+        limited = simulate(prep[1:3], gates; max_width=0)
+        @test expect(limited, "III") == 1
+        @test_throws ErrorException expect(limited, "XII")
+        @test expect(simulate(prep[1:3], gates; max_width=1), "XII") == 0.5
+        @test_throws ArgumentError simulate(prep; max_width=true)
+        @test_throws ArgumentError simulate(prep; max_width=-1)
+
+        # Keep the low bit of a subnormal after a long product.
+        tiny = simulate([(:H, q) for q in 1:2149], [(:T, q) for q in 1:2149]; max_width=0)
+        @test expect(tiny, "X"^2149) == nextfloat(0.0)
     end
 
     @testset "global phase conventions (Y = i·X·Z, QASM rz)" begin
@@ -1023,16 +1049,20 @@ end
             fh = [q for q in 1:n if rand(rng) < 0.35]
 
             sim = simulate(psi, circ; n = n, final_h = fh)
+            contracted = simulate(psi, circ; n = n, final_h = fh, max_width = 8)
             ref = dense_statevector(n, combined_program(psi, circ, fh))
 
             @test maximum(abs.(Vector(statevector(sim)) .- ref)) < 1e-11
+            @test Vector(statevector(contracted)) ≈ ref atol=1e-11
             for _ in 1:4
                 w = rand(rng, 0:((1 << n) - 1))
                 @test isapprox(amplitude(sim, w), ref[w + 1]; atol = 1e-11)
+                @test amplitude(contracted, w) ≈ ref[w + 1] atol=1e-11
             end
             for _ in 1:8
                 P = randpauli(rng, n)
                 @test isapprox(expect(sim, P), dense_expect(ref, P); atol = 1e-10)
+                @test expect(contracted, P) ≈ dense_expect(ref, P) atol=1e-10
             end
         end
     end

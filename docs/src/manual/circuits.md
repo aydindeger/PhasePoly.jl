@@ -29,7 +29,7 @@ Every gate in `PhasePoly.jl` belongs to one of four categories:
 | Gate Name(s) | Action / Phase | Arity | Clifford Hierarchy Level |
 |:-------------|:---------------|:-----:|:------------------------:|
 | `I`, `ID` | Identity (no-op) | 1 | 1 |
-| `H` | Hadamard (leading prep layer, or mid-circuit branching) | 1 | 2 |
+| `H` | Hadamard (leading prep layer, branching or contraction) | 1 | 2 |
 | `X`, `Y`, `Z` | Pauli gates (`Y = i·X·Z`, global phase tracked) | 1 | 1 |
 | `S`, `Sdg` | ``P(\pm \pi/2) = \operatorname{diag}(1, \pm i)`` | 1 | 2 |
 | `T`, `Tdg` | ``P(\pm \pi/4) = \operatorname{diag}(1, e^{\pm i\pi/4})`` | 1 | 3 |
