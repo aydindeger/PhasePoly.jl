@@ -161,12 +161,21 @@ end
         @test occursin("branches=2", str2)
 
         # Core query routines are type-stable
+        s3 = simulate([("H", 1)], [("CX", [1, 2]), ("H", 2)]; n = 65)
         @inferred expect(s1, ("X", 1))
         @inferred expect(s1, "XZ")
         @inferred single_qubit_expectations(s1)
         @inferred amplitude(s1, 0)
         @inferred expect(s2, "ZZ")
+        @inferred single_qubit_expectations(s2)
         @inferred amplitude(s2, 0)
+        @inferred expect(s3, ("Z", 1))
+        @inferred single_qubit_expectations(s3)
+        @inferred amplitude(s3, 0)
+
+        # Public state fields are const
+        @test_throws ErrorException (s1.n = 99)
+        @test_throws ErrorException (s2.n = 99)
     end
 
     @testset "statevector vs dense reference" begin
@@ -779,9 +788,9 @@ end
         prep24 = [(:H, q) for q in 1:24]
         disjoint = simulate(prep24, [(:H, 25)])
         overlap = simulate(prep24, [(:H, 1)]; n=25)
-        @test disjoint._eval[] isa PhasePoly._PostselectedEvaluator &&
+        @test (@atomic disjoint._eval) isa PhasePoly._PostselectedEvaluator &&
               expect(disjoint, (:X, 25)) == 1.0
-        @test overlap._eval[] === nothing
+        @test (@atomic overlap._eval) === nothing
         @test_throws ErrorException statevector(disjoint; max_nonzeros=16)
 
         # On the first wire H,T,H,T,H,T gives ⟨Y⟩ = 1/2 + 1/√8.
@@ -1085,13 +1094,18 @@ end
         sim_t = simulate([("H", q) for q in 1:5],
                          [("CCZ", [1, 2, 3]), ("CZ", [3, 4]), ("T", 5), ("rT", 2)];
                          final_h = [1, 5])
+        sim_b = simulate([("H", q) for q in 1:5],
+                         [("CCZ", [1, 2, 3]), ("H", 2), ("CZ", [3, 4]), ("T", 5)];
+                         final_h = [1, 5])
         paulis = ["XIIII", "IXIII", "IIXII", "IIIXI", "IIIIX", "XYZIZ", "ZZZII", "XXXXX"]
-        results = Vector{Float64}(undef, length(paulis))
-        Threads.@threads for i in eachindex(paulis)
-            results[i] = expect(sim_t, paulis[i])
-        end
-        for i in eachindex(paulis)
-            @test results[i] == expect(sim_t, paulis[i])
+        for sim_par in (sim_t, sim_b)
+            results = Vector{Float64}(undef, length(paulis))
+            Threads.@threads for i in eachindex(paulis)
+                results[i] = expect(sim_par, paulis[i])
+            end
+            for i in eachindex(paulis)
+                @test results[i] == expect(sim_par, paulis[i])
+            end
         end
     end
 end

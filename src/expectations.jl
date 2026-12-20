@@ -55,7 +55,7 @@ function _build_evaluator(sim::AffinePhaseState{M}) where {M}
 
     return _SingleBranchEvaluator{M}(
         sim.n, s.m, s.rows, pivot_qubits, inv_cols, nonpivot_qubits,
-        even_masks, even_coeffs, roott_masks, sim.final_h_bits, any(sim.final_h_bits),
+        even_masks, even_coeffs, roott_masks,
     )
 end
 
@@ -67,18 +67,19 @@ function _build_evaluator(sim::BranchSumState)
     @inbounds for k in eachindex(idx)
         amp[idx[k]] = val[k]
     end
-    return _BranchSumEvaluator(sim.n, idx, val, amp, sim.final_h_bits, any(sim.final_h_bits))
+    return _BranchSumEvaluator(sim.n, idx, val, amp)
 end
 
 function _get_evaluator(sim::AbstractPhasePolyState)
-    # Synchronize reads too, since another thread may still be publishing the cache.
-    return lock(sim._lock) do
-        ev = sim._eval[]
-        if ev === nothing
-            ev = _build_evaluator(sim)
-            sim._eval[] = ev
+    ev = @atomic :acquire sim._eval
+    ev !== nothing && return ev
+    return Base.@lock sim._lock begin
+        cached = @atomic :monotonic sim._eval
+        if cached === nothing
+            cached = _build_evaluator(sim)
+            @atomic :release sim._eval = cached
         end
-        return ev
+        cached
     end
 end
 
@@ -189,10 +190,19 @@ function _sum_parity_weights(p, offset, kernel::Vector{T}, t, k8, scale_exp) whe
     return _normalize_sum(phase * total, 2 * (_PAULI_SCALE - scale_exp))
 end
 
+function _gauss_sector!(a::Vector{UInt8}, B::Vector{M}, active::BitVector,
+                        k::Int, f::M, sign::Int) where {M}
+    plain = _eval_gauss_z4!(copy(a), copy(B), active, k, _PAULI_SCALE)
+    _add_linear_parity!(a, B, 2, f)
+    signed = _eval_gauss_z4!(a, B, active, k, _PAULI_SCALE)
+    return (plain + sign * signed) / 2
+end
+
 # If translation by a nonzero mask f permutes the odd masks, they occur in
 # pairs (u, u ⊻ f). Their combined factor is 1 on f(x)=1 and exp(-iπ/4)i^u
 # on f(x)=0. Project onto these two sectors with (1 ± (-1)^f)/2.
-function _paired_parity_sum(survs, v, U, k8, scale_exp::Int = 0)
+function _paired_parity_sum(survs::Vector{M}, v::Vector{UInt8}, U::Vector{M},
+                            k8::Int, scale_exp::Int = 0) where {M}
     isodd(length(survs)) && return nothing
     masks = Set(survs)
     for j in 2:length(survs)
@@ -200,17 +210,11 @@ function _paired_parity_sum(survs, v, U, k8, scale_exp::Int = 0)
         all(u -> (u ⊻ f) in masks, survs) || continue
 
         active = BitVector(undef, length(v))
-        function sector(a, B, k, sign)
-            plain = _eval_gauss_z4!(copy(a), copy(B), active, k, _PAULI_SCALE)
-            _add_linear_parity!(a, B, 2, f)
-            signed = _eval_gauss_z4!(a, B, active, k, _PAULI_SCALE)
-            return (plain + sign * signed) / 2
-        end
-        one = sector(copy(v), copy(U), k8, -1)
+        sec1 = _gauss_sector!(copy(v), copy(U), active, k8, f, -1)
         for u in survs
             isless(u, u ⊻ f) && _add_linear_parity!(v, U, 1, u)
         end
-        total = one + sector(v, U, k8 - length(survs) ÷ 2, 1)
+        total = sec1 + _gauss_sector!(v, U, active, k8 - length(survs) ÷ 2, f, 1)
         return _normalize_sum(total, 2 * (_PAULI_SCALE - scale_exp))
     end
     return nothing
@@ -331,7 +335,7 @@ end
 # Its success probability is 1/2, so the normalized expectation is the
 # sum over all auxiliary X subsets, with no additional factor.
 function _eval_pauli(ev::_PostselectedEvaluator, x_bits::BitVector, z_bits::BitVector,
-                     n_y::Int, fh_sign::Int)
+                     n_y::Int, fh_sign::Int)::Float64
     lifted = _get_evaluator(ev.lifted)
     h = lifted.n - ev.n
     x = vcat(x_bits, falses(h))
@@ -343,7 +347,7 @@ function _eval_pauli(ev::_PostselectedEvaluator, x_bits::BitVector, z_bits::BitV
         end
         total += _eval_pauli(lifted, x, z, n_y, fh_sign, _PAULI_SCALE)
     end
-    return total * ldexp(1.0, -_PAULI_SCALE)
+    return total * ldexp(1.0, -_PAULI_SCALE) + 0.0
 end
 
 function _eval_pauli(ev::_BranchSumEvaluator, x_bits::BitVector, z_bits::BitVector,
@@ -384,7 +388,7 @@ end
 @inline function _pauli_char(op)
     if op isa Char
         ch = uppercase(op)
-    elseif op isa Symbol || op isa AbstractString
+    elseif op isa Union{Symbol,AbstractString}
         s = strip(string(op))
         length(s) == 1 ||
             throw(ArgumentError("bad Pauli operator '$op' (use I, X, Y or Z)"))
@@ -437,7 +441,7 @@ function expect(sim::AbstractPhasePolyState, pauli::AbstractString)
     length(pauli) == n ||
         throw(ArgumentError("Pauli string length $(length(pauli)) != total qubits n=$n"))
     fh_bits = sim.final_h_bits
-    has_fh = any(fh_bits)
+    has_fh = !iszero(sim.final_h)
     x_bits = falses(n)
     z_bits = falses(n)
     n_y = 0
@@ -462,14 +466,14 @@ expect(sim::AbstractPhasePolyState, term::Union{Tuple{Any,Integer},Pair{<:Any,<:
 function expect(sim::AbstractPhasePolyState, ops)
     n = sim.n
     fh_bits = sim.final_h_bits
-    has_fh = any(fh_bits)
+    has_fh = !iszero(sim.final_h)
     x_bits = falses(n)
     z_bits = falses(n)
     seen = falses(n)
     n_y = 0
     fh_sign = 1
     for op in ops
-        (op isa Tuple || op isa Pair || op isa AbstractVector) && length(op) == 2 ||
+        op isa Union{Tuple,Pair,AbstractVector} && length(op) == 2 ||
             throw(ArgumentError("each Pauli term must be (op, qubit), got: $op"))
         ch = _pauli_char(op[1])
         q = _as_int_index(op[2], "Pauli qubit index")
@@ -495,38 +499,25 @@ Return `⟨X_q⟩`, `⟨Y_q⟩`, and `⟨Z_q⟩` for every qubit `q = 1:sim.n` a
 function single_qubit_expectations(sim::AbstractPhasePolyState)
     n = sim.n
     ev = _get_evaluator(sim)
+    fh_bits = sim.final_h_bits
+    has_fh = !iszero(sim.final_h)
     X = Vector{Float64}(undef, n)
     Y = Vector{Float64}(undef, n)
     Z = Vector{Float64}(undef, n)
     x_bits = falses(n)
     z_bits = falses(n)
     @inbounds for q in 1:n
-        fhq = ev.has_final_h && ev.final_h[q]
-        if fhq
-            z_bits[q] = true
-            X[q] = _eval_pauli(ev, x_bits, z_bits, 0, 1)
-            z_bits[q] = false
-        else
-            x_bits[q] = true
-            X[q] = _eval_pauli(ev, x_bits, z_bits, 0, 1)
-            x_bits[q] = false
-        end
+        fhq = has_fh && fh_bits[q]
 
         x_bits[q] = true
+        val_x = _eval_pauli(ev, x_bits, z_bits, 0, 1)
         z_bits[q] = true
         Y[q] = _eval_pauli(ev, x_bits, z_bits, 1, fhq ? -1 : 1)
         x_bits[q] = false
+        val_z = _eval_pauli(ev, x_bits, z_bits, 0, 1)
         z_bits[q] = false
 
-        if fhq
-            x_bits[q] = true
-            Z[q] = _eval_pauli(ev, x_bits, z_bits, 0, 1)
-            x_bits[q] = false
-        else
-            z_bits[q] = true
-            Z[q] = _eval_pauli(ev, x_bits, z_bits, 0, 1)
-            z_bits[q] = false
-        end
+        X[q], Z[q] = fhq ? (val_z, val_x) : (val_x, val_z)
     end
     return (X = X, Y = Y, Z = Z)
 end

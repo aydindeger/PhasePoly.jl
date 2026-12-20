@@ -21,7 +21,7 @@ function _statevector_branch(s::MonomialState{M}, max_nonzeros::Integer) where {
     nz = 1 << m
     idxs = Vector{Int}(undef, nz)
     vals = Vector{ComplexF64}(undef, nz)
-    gp_phase = ComplexF64(cospi(s.gp / 16), sinpi(s.gp / 16))
+    gp_phase = cispi(s.gp / 16)
     nrm = gp_phase * ldexp(isodd(m) ? _INV_SQRT2 : 1.0, -(m >> 1))
 
     @inbounds for i in 0:(nz - 1)
@@ -63,7 +63,6 @@ end
 function _apply_final_h_sparse(ψ::SparseVector{ComplexF64,Int}, fh_bits::BitVector;
                                max_nonzeros::Integer = 1 << 24)
     any(fh_bits) || return ψ
-    qs = [q - 1 for q in 1:length(fh_bits) if fh_bits[q]]
     idx, val = findnz(ψ)
     cur = Dict{Int,ComplexF64}()
     sizehint!(cur, length(idx))
@@ -73,8 +72,9 @@ function _apply_final_h_sparse(ψ::SparseVector{ComplexF64,Int}, fh_bits::BitVec
     end
 
     cap_hint = Int(min(max_nonzeros, typemax(Int)))
-    for q in qs
-        bit = 1 << q
+    for q in eachindex(fh_bits)
+        @inbounds fh_bits[q] || continue
+        bit = 1 << (q - 1)
         nxt = Dict{Int,ComplexF64}()
         doubled = length(cur) <= (typemax(Int) >> 1) ? 2 * length(cur) : typemax(Int)
         sizehint!(nxt, min(doubled, cap_hint))
@@ -125,8 +125,7 @@ Pauli expectations (single-branch states never materialise the statevector), or
 [`amplitude`](@ref) to read an individual post-`final_h` amplitude `⟨w|ψ⟩`.
 """
 function statevector(sim::AbstractPhasePolyState; max_nonzeros::Integer = 1 << 24)
-    !(max_nonzeros isa Bool) && max_nonzeros > 0 ||
-        throw(ArgumentError("max_nonzeros must be a positive integer, got $max_nonzeros"))
+    _check_positive_int(max_nonzeros, "max_nonzeros")
     ψ = _phi_statevector(sim; max_nonzeros = max_nonzeros)
     return _apply_final_h_sparse(ψ, sim.final_h_bits; max_nonzeros = max_nonzeros)
 end

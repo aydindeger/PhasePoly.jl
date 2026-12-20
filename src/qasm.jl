@@ -5,9 +5,9 @@
 # ---------------------------------------------------------------------
 
 mutable struct _AngleParser
-    src::String
+    const src::String
     pos::Int
-    len::Int
+    const len::Int
 end
 
 _AngleParser(str::AbstractString) = (s = String(str); _AngleParser(s, 1, ncodeunits(s)))
@@ -87,7 +87,12 @@ function _match_pi!(p::_AngleParser)
         c2 = lowercase(Char(codeunit(p.src, p.pos + 1)))
         if c1 == 'p' && c2 == 'i'
             after = p.pos + 2
-            if after > p.len || !(isletter(Char(codeunit(p.src, after))) || isdigit(Char(codeunit(p.src, after))) || Char(codeunit(p.src, after)) == '_')
+            if after > p.len
+                p.pos = after
+                return true
+            end
+            ca = Char(codeunit(p.src, after))
+            if !(isletter(ca) || isdigit(ca) || ca == '_')
                 p.pos = after
                 return true
             end
@@ -199,9 +204,9 @@ const _QASM_PARAM_ARITY = Dict{String,Int}(
 
 function _emit_qasm_gate(name::AbstractString, param::Union{AbstractString,Nothing}, qs::Vector{Int})
     lname = lowercase(name)
-    if haskey(_QASM_PARAM_ARITY, lname)
+    arity = get(_QASM_PARAM_ARITY, lname, 0)
+    if arity != 0
         param === nothing && throw(ArgumentError("QASM gate $name requires an angle"))
-        arity = _QASM_PARAM_ARITY[lname]
         length(qs) == arity ||
             throw(ArgumentError("QASM gate $name expects $arity qubit(s), got $(length(qs))"))
         allunique(qs) || throw(ArgumentError("QASM gate $name needs distinct qubits"))
@@ -212,9 +217,8 @@ function _emit_qasm_gate(name::AbstractString, param::Union{AbstractString,Nothi
     param !== nothing && throw(ArgumentError("QASM gate $name does not take a parameter"))
 
     uname = uppercase(name)
-    if haskey(NONLINEAR_GATES, uname)
-        throw(ArgumentError("$(NONLINEAR_GATES[uname]) ($name) is not affine over GF(2)"))
-    end
+    nl = get(NONLINEAR_GATES, uname, nothing)
+    nl !== nothing && throw(ArgumentError("$nl ($name) is not affine over GF(2)"))
     sym = get(GATE_ALIASES, uname, nothing)
     sym === nothing && throw(ArgumentError("unsupported QASM gate: $name"))
 
@@ -232,7 +236,8 @@ function _split_gate_stmt(st::AbstractString)
     m = match(r"^([A-Za-z_]\w*(?:\^\([^)]*\))?)", st)
     m === nothing && throw(ArgumentError("cannot parse QASM gate: $st"))
     name = m.captures[1]
-    pos = nextind(st, lastindex(m.match))
+    name_end = nextind(st, lastindex(m.match))
+    pos = name_end
     nbytes = lastindex(st)
 
     while pos <= nbytes && isspace(st[pos])
@@ -267,7 +272,7 @@ function _split_gate_stmt(st::AbstractString)
         end
     else
         # Without a parameter list, name must be separated from operands by whitespace.
-        pos > nextind(st, lastindex(m.match)) || throw(ArgumentError("cannot parse QASM gate: $st"))
+        pos > name_end || throw(ArgumentError("cannot parse QASM gate: $st"))
     end
 
     pos <= nbytes || throw(ArgumentError("cannot parse QASM gate: $st"))
@@ -290,7 +295,7 @@ function parse_qasm(text::AbstractString)
     registers = Set{String}()
     gates = Tuple{Symbol,Vector{Int}}[]
 
-    for (i, raw) in enumerate(split(cleaned, ';'))
+    for (i, raw) in enumerate(eachsplit(cleaned, ';'))
         st = strip(raw)
         isempty(st) && continue
 
@@ -321,7 +326,7 @@ function parse_qasm(text::AbstractString)
             n > 0 || throw(ArgumentError("qreg must be declared before a barrier"))
             operands = strip(SubString(st, nextind(st, length("barrier"))))
             isempty(operands) && throw(ArgumentError("barrier requires at least one operand"))
-            for operand in split(operands, ',')
+            for operand in eachsplit(operands, ',')
                 op = strip(operand)
                 op == qreg && continue
                 mq = match(r"^(\w+)\s*\[\s*(\d+)\s*\]$", op)
@@ -342,7 +347,7 @@ function parse_qasm(text::AbstractString)
         name, param, rest = _split_gate_stmt(st)
 
         qs = Int[]
-        for operand in split(rest, ',')
+        for operand in eachsplit(rest, ',')
             op = strip(operand)
             mq = match(r"^(\w+)\s*\[\s*(\d+)\s*\]$", op)
             mq === nothing && throw(ArgumentError("invalid QASM qubit operand: $operand"))

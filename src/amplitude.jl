@@ -16,7 +16,7 @@ function _parse_bitstring(w::Integer, n::Int)
         throw(ArgumentError("amplitude bitstring integer $w is out of range for n=$n"))
     bits = falses(n)
     iszero(w) && return bits
-    if w isa Union{Int,UInt,Int64,UInt64,Int32,UInt32,Int16,UInt16,Int8,UInt8,Int128,UInt128}
+    if w isa Base.BitInteger
         lim = min(n, 8 * sizeof(w))
         @inbounds for q in 1:lim
             ((w >> (q - 1)) & 1) == 1 && (bits[q] = true)
@@ -46,7 +46,7 @@ function _parse_bitstring(w::AbstractString, n::Int)
 end
 
 function _parse_bitstring(w, n::Int)
-    (w isa Number || w isa Char) &&
+    w isa Union{Number,Char} &&
         throw(ArgumentError("amplitude bitstring must be an integer, string, or 0/1 collection, got $(typeof(w)): $w"))
     length(w) == n ||
         throw(ArgumentError("amplitude bitstring length $(length(w)) does not match n=$n"))
@@ -94,7 +94,7 @@ function _amplitude_sum(s::MonomialState{M}, fh_bits::BitVector, w::BitVector,
         error("2^$k amplitude terms exceed the supported Int index range")
 
     masks, coeffs = _compact_phase(s)
-    gp_phase = ComplexF64(cospi(s.gp / 16), sinpi(s.gp / 16))
+    gp_phase = cispi(s.gp / 16)
     if k == 0
         sgn = (parity_and(u_w, x0) ⊻ f_w) ? -1.0 : 1.0
         return sgn * _CIS_PI8[(_phase_at(masks, coeffs, x0) & 15) + 1] * gp_phase
@@ -114,6 +114,17 @@ function _amplitude_sum(s::MonomialState{M}, fh_bits::BitVector, w::BitVector,
     return acc * gp_phase
 end
 
+_amplitude_raw(sim::AffinePhaseState, wb::BitVector, max_terms::Integer) =
+    _amplitude_sum(sim.state, sim.final_h_bits, wb, max_terms)
+
+function _amplitude_raw(sim::BranchSumState, wb::BitVector, max_terms::Integer)
+    acc = ComplexF64(0.0)
+    for st in sim.branches
+        acc += _amplitude_sum(st, sim.final_h_bits, wb, max_terms)
+    end
+    return sim.coeff * acc
+end
+
 """
     amplitude(sim, w; max_terms = 1 << 24) -> ComplexF64
 
@@ -128,21 +139,9 @@ Non-`final_h` output bits impose linear GF(2) constraints on the `m` free `|+⟩
 variables, reducing the sum to `2^k` terms where `k = m - rank`.  `max_terms`
 caps `2^k` per monomial branch before enumeration.
 """
-function amplitude(sim::AffinePhaseState, w; max_terms::Integer = 1 << 24)
-    !(max_terms isa Bool) && max_terms > 0 ||
-        throw(ArgumentError("max_terms must be a positive integer, got $max_terms"))
+function amplitude(sim::AbstractPhasePolyState, w; max_terms::Integer = 1 << 24)
+    _check_positive_int(max_terms, "max_terms")
     wb = _parse_bitstring(w, sim.n)
-    acc = _amplitude_sum(sim.state, sim.final_h_bits, wb, max_terms)
-    return _normalize_sum(acc, sim.state.m + count(sim.final_h_bits))
-end
-
-function amplitude(sim::BranchSumState, w; max_terms::Integer = 1 << 24)
-    !(max_terms isa Bool) && max_terms > 0 ||
-        throw(ArgumentError("max_terms must be a positive integer, got $max_terms"))
-    wb = _parse_bitstring(w, sim.n)
-    acc = ComplexF64(0.0)
-    for st in sim.branches
-        acc += _amplitude_sum(st, sim.final_h_bits, wb, max_terms)
-    end
-    return _normalize_sum(sim.coeff * acc, length(sim.free_qubits) + count(sim.final_h_bits))
+    acc = _amplitude_raw(sim, wb, max_terms)
+    return _normalize_sum(acc, length(sim.free_qubits) + count(sim.final_h_bits))
 end

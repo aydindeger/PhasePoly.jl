@@ -44,7 +44,7 @@ const _CIS_PI4 = (
 )
 
 # Exact sixteenth roots of unity e^{i k π/8} for k = 0..15.
-const _CIS_PI8 = ntuple(k -> ComplexF64(cospi((k - 1) / 8), sinpi((k - 1) / 8)), 16)
+const _CIS_PI8 = ntuple(k -> cispi((k - 1) / 8), 16)
 
 # Add `coeff4 * (⊕_{j ∈ mask} x_j)` mod 4 to `(v, U)` using the Z_4 identity
 #     ⊕_{j ∈ S} x_j  ≡  Σ_{j ∈ S} x_j  +  2 Σ_{a < b ∈ S} x_a x_b   (mod 4).

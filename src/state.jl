@@ -23,10 +23,10 @@ end
     AffineParity{M}(p.mask ⊻ r.mask, p.flip ⊻ r.flip)
 
 mutable struct MonomialState{M}
-    n::Int
-    m::Int
-    rows::Vector{AffineParity{M}}
-    phase::Dict{M,UInt8}
+    const n::Int
+    const m::Int
+    const rows::Vector{AffineParity{M}}
+    const phase::Dict{M,UInt8}
     gp::Int
 end
 
@@ -49,8 +49,6 @@ struct _SingleBranchEvaluator{M}
     even_masks::Vector{M}
     even_coeffs::Vector{UInt8}
     roott_masks::Vector{M}
-    final_h::BitVector
-    has_final_h::Bool
 end
 
 struct _BranchSumEvaluator
@@ -58,8 +56,6 @@ struct _BranchSumEvaluator
     idx::Vector{Int}
     val::Vector{ComplexF64}
     amp::Dict{Int,ComplexF64}
-    final_h::BitVector
-    has_final_h::Bool
 end
 
 """
@@ -78,31 +74,28 @@ Compact representation of a single affine phase-polynomial state (with optional
 trailing `final_h` layer).  Exposes `sim.n`, `sim.plus`, `sim.final_h`, and
 caches its expectation evaluator on first use.
 """
-struct AffinePhaseState{M} <: AbstractPhasePolyState
-    n::Int
-    plus::BigInt
-    final_h::BigInt
-    final_h_bits::BitVector
-    free_qubits::Vector{Int}
-    state::MonomialState{M}
-    _eval::Base.RefValue{Union{Nothing,_SingleBranchEvaluator{M}}}
-    _lock::ReentrantLock
+mutable struct AffinePhaseState{M} <: AbstractPhasePolyState
+    const n::Int
+    const plus::BigInt
+    const final_h::BigInt
+    const final_h_bits::BitVector
+    const free_qubits::Vector{Int}
+    const state::MonomialState{M}
+    @atomic _eval::Union{Nothing,_SingleBranchEvaluator{M}}
+    const _lock::ReentrantLock
 end
 
 function AffinePhaseState(n::Int, plus::BigInt, final_h::BigInt, final_h_bits::BitVector,
                           free_qubits::Vector{Int}, state::MonomialState{M}) where {M}
     return AffinePhaseState{M}(
         n, plus, final_h, final_h_bits, free_qubits, state,
-        Ref{Union{Nothing,_SingleBranchEvaluator{M}}}(nothing),
-        ReentrantLock(),
+        nothing, ReentrantLock(),
     )
 end
 
 struct _PostselectedEvaluator{M}
     n::Int
     lifted::AffinePhaseState{M}
-    final_h::BitVector
-    has_final_h::Bool
 end
 
 const _BranchEvaluator = Union{_BranchSumEvaluator,_PostselectedEvaluator}
@@ -114,25 +107,25 @@ Linear combination of `2^h` affine phase-polynomial branches produced by `h`
 mid-circuit Hadamard gates (`H = (X + Z)/√2`), with optional trailing `final_h`
 layer.  Exposes `sim.n`, `sim.plus`, `sim.final_h`, `sim.branches`, and `sim.coeff`.
 """
-struct BranchSumState{M} <: AbstractPhasePolyState
-    n::Int
-    plus::BigInt
-    final_h::BigInt
-    final_h_bits::BitVector
-    free_qubits::Vector{Int}
-    branches::Vector{MonomialState{M}}
-    coeff::Float64
-    _eval::Base.RefValue{Union{Nothing,_BranchEvaluator}}
-    _lock::ReentrantLock
+mutable struct BranchSumState{M} <: AbstractPhasePolyState
+    const n::Int
+    const plus::BigInt
+    const final_h::BigInt
+    const final_h_bits::BitVector
+    const free_qubits::Vector{Int}
+    const branches::Vector{MonomialState{M}}
+    const coeff::Float64
+    @atomic _eval::Union{Nothing,_BranchEvaluator}
+    const _lock::ReentrantLock
 end
 
 function BranchSumState(n::Int, plus::BigInt, final_h::BigInt, final_h_bits::BitVector,
                         free_qubits::Vector{Int}, branches::Vector{MonomialState{M}},
-                        coeff::Float64) where {M}
+                        coeff::Float64,
+                        eval::Union{Nothing,_BranchEvaluator} = nothing) where {M}
     return BranchSumState{M}(
         n, plus, final_h, final_h_bits, free_qubits, branches, coeff,
-        Ref{Union{Nothing,_BranchEvaluator}}(nothing),
-        ReentrantLock(),
+        eval, ReentrantLock(),
     )
 end
 
@@ -236,9 +229,9 @@ function apply!(s::MonomialState{M}, g::Symbol, qs::Vector{Int}) where {M}
         s.rows[q] = AffineParity{M}(r.mask, !r.flip)
     elseif g === :Y
         # Y = i · X · Z: apply Z, then X, then global phase i = e^{i 8π/16}.
-        _add_diagonal_phase!(s, 8, qs)
         q = qs[1]
         r = s.rows[q]
+        _add_parity_phase!(s, r.mask, r.flip, 8)
         s.rows[q] = AffineParity{M}(r.mask, !r.flip)
         s.gp = mod(s.gp + 8, 32)
     elseif g === :CX

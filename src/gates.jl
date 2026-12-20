@@ -103,19 +103,21 @@ const DIAGONAL_PHASE = Dict{Symbol,Int}(
 function _canonical_gate_name(g::Symbol)
     haskey(GATE_ARITY, g) && return g
     key = uppercase(String(g))
-    if haskey(NONLINEAR_GATES, key)
-        throw(ArgumentError("gate :$g: $(NONLINEAR_GATES[key]) is not affine over GF(2) and is not supported."))
-    end
-    haskey(GATE_ALIASES, key) && return GATE_ALIASES[key]
+    sym = get(GATE_ALIASES, key, nothing)
+    sym !== nothing && return sym
+    nl = get(NONLINEAR_GATES, key, nothing)
+    nl !== nothing &&
+        throw(ArgumentError("gate :$g: $nl is not affine over GF(2) and is not supported."))
     throw(ArgumentError("gate :$g: unknown or unsupported gate."))
 end
 
 function _canonical_gate_name(g::AbstractString)
     key = uppercase(strip(g))
-    haskey(GATE_ALIASES, key) && return GATE_ALIASES[key]
-    if haskey(NONLINEAR_GATES, key)
-        throw(ArgumentError("gate \"$g\": $(NONLINEAR_GATES[key]) is not affine over GF(2) and is not supported."))
-    end
+    sym = get(GATE_ALIASES, key, nothing)
+    sym !== nothing && return sym
+    nl = get(NONLINEAR_GATES, key, nothing)
+    nl !== nothing &&
+        throw(ArgumentError("gate \"$g\": $nl is not affine over GF(2) and is not supported."))
     throw(ArgumentError("gate \"$g\": unknown or unsupported gate."))
 end
 
@@ -130,18 +132,28 @@ function _as_int_index(q, context::AbstractString)
     return Int(q)
 end
 
+@inline function _check_nonneg_int(val::Integer, name::AbstractString)
+    !(val isa Bool) && val >= 0 ||
+        throw(ArgumentError("$name must be a non-negative integer, got $val"))
+end
+
+@inline function _check_positive_int(val::Integer, name::AbstractString)
+    !(val isa Bool) && val > 0 ||
+        throw(ArgumentError("$name must be a positive integer, got $val"))
+end
+
 function _parse_qubits(q::Integer, gate_name)
     return [_as_int_index(q, "gate $gate_name qubit index")]
 end
 
 function _parse_qubits(qs, gate_name)
-    (qs isa AbstractString || qs isa Number || qs isa Char) &&
+    qs isa Union{AbstractString,Number,Char} &&
         throw(ArgumentError("gate $gate_name: qubits must be an integer or collection of integers, got $(typeof(qs)): $qs"))
     return Int[_as_int_index(q, "gate $gate_name qubit index") for q in qs]
 end
 
 function _parse_gate(gate)
-    (gate isa Tuple || gate isa Pair || gate isa AbstractVector) && length(gate) == 2 ||
+    gate isa Union{Tuple,Pair,AbstractVector} && length(gate) == 2 ||
         throw(ArgumentError("each gate must be a (name, qubits) pair, got: $gate"))
     sym = _canonical_gate_name(gate[1])
     qs = _parse_qubits(gate[2], gate[1])

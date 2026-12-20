@@ -53,12 +53,9 @@ Pauli conjugation (`X ↔ Z`, `Y ↦ -Y`), while [`amplitude`](@ref) and
 function simulate(psi, circuit; n::Union{Integer,Nothing} = nothing,
                   max_cccz::Integer = 4, max_ccs::Integer = 8, max_h::Integer = 12,
                   final_h = Int[])
-    !(max_cccz isa Bool) && max_cccz >= 0 ||
-        throw(ArgumentError("max_cccz must be a non-negative integer, got $max_cccz"))
-    !(max_ccs isa Bool) && max_ccs >= 0 ||
-        throw(ArgumentError("max_ccs must be a non-negative integer, got $max_ccs"))
-    !(max_h isa Bool) && max_h >= 0 ||
-        throw(ArgumentError("max_h must be a non-negative integer, got $max_h"))
+    _check_nonneg_int(max_cccz, "max_cccz")
+    _check_nonneg_int(max_ccs, "max_ccs")
+    _check_nonneg_int(max_h, "max_h")
 
     p = _parse_program(psi)
     c = _parse_program(circuit)
@@ -83,7 +80,7 @@ function simulate(psi, circuit; n::Union{Integer,Nothing} = nothing,
 
     fh = big(0)
     fh_bits = falses(nq)
-    (final_h isa AbstractString || final_h isa AbstractFloat || final_h isa Char || final_h isa Bool) &&
+    final_h isa Union{AbstractString,AbstractFloat,Char,Bool} &&
         throw(ArgumentError("final_h must be a collection of qubit integers, got $(typeof(final_h)): $final_h"))
     for q in final_h
         qi = _as_int_index(q, "final_h qubit")
@@ -134,23 +131,26 @@ function simulate(psi, circuit; n::Union{Integer,Nothing} = nothing,
         branches[sidx + 1] = st
     end
     coeff = ldexp(isodd(h) ? _INV_SQRT2 : 1.0, -(h >> 1))
-    sim = BranchSumState(nq, plus, fh, fh_bits, free_qubits, branches, coeff)
     # Keep the original branches for amplitudes. Their combined support
     # can have up to 2^(m+h) entries even when each branch fits separately.
-    if nq >= Sys.WORD_SIZE - 1 || min(nq, length(free_qubits) + h) > 24
-        sim._eval[] = _postselected_evaluator(sim, decor, c, h)
+    eval = if nq >= Sys.WORD_SIZE - 1 || min(nq, length(free_qubits) + h) > 24
+        _postselected_evaluator(nq, plus, free_qubits, decor, c, h)
+    else
+        nothing
     end
-    return sim
+    return BranchSumState(nq, plus, fh, fh_bits, free_qubits, branches, coeff, eval)
 end
 
 # CZ followed by SWAP with a fresh |+⟩ ancilla implements H/√2 when
 # the ancilla is projected onto |+⟩. Defer all projections to readout.
-function _postselected_evaluator(sim, decor, circuit, h)
-    n = sim.n + h
-    free = [sim.free_qubits; (sim.n + 1):n]
+function _postselected_evaluator(nq::Int, plus::BigInt, free_qubits::Vector{Int},
+                                 decor::Vector{Tuple{Symbol,Vector{Int}}},
+                                 circuit::Vector{Tuple{Symbol,Vector{Int}}}, h::Int)
+    n = nq + h
+    free = [free_qubits; (nq + 1):n]
     st = new_monomial_state(mask_type(length(free)), n, free)
     _apply_program!(st, decor)
-    anc = sim.n
+    anc = nq
     for (g, qs) in circuit
         if g === :H
             anc += 1
@@ -160,16 +160,16 @@ function _postselected_evaluator(sim, decor, circuit, h)
             apply!(st, g, qs)
         end
     end
-    if sim.n < Sys.WORD_SIZE - 1 && length(sim.free_qubits) <= 24
+    if nq < Sys.WORD_SIZE - 1 && length(free_qubits) <= 24
         # The data rows of the lifted map span the union of branch supports
         # before interference. Retain the sparse path when overlap makes it fit.
-        rows = [st.rows[q].mask for q in 1:sim.n]
-        _, _, kernel = _solve_gf2(rows, fill(false, sim.n), st.m)
+        rows = [st.rows[q].mask for q in 1:nq]
+        _, _, kernel = _solve_gf2(rows, fill(false, nq), st.m)
         st.m - length(kernel) <= 24 && return nothing
     end
-    plus = sim.plus | (((big(1) << h) - 1) << sim.n)
-    lifted = AffinePhaseState(n, plus, big(0), falses(n), free, st)
-    return _PostselectedEvaluator(sim.n, lifted, sim.final_h_bits, any(sim.final_h_bits))
+    lifted_plus = plus | (((big(1) << h) - 1) << nq)
+    lifted = AffinePhaseState(n, lifted_plus, big(0), falses(n), free, st)
+    return _PostselectedEvaluator(nq, lifted)
 end
 
 simulate(program; kwargs...) = simulate(program, Tuple{Symbol,Vector{Int}}[]; kwargs...)
