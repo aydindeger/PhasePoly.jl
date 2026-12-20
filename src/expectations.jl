@@ -13,7 +13,8 @@
 # - Each surviving even term (`e_α ∈ 1..7`) contributes `(π/2) e_α ⟨α, x⟩ - (π/4) e_α`,
 #   which is already quadratic over Z_4.
 # - For many surviving terms, first try summing over binary parity relations
-#   using _parity_sum. Otherwise, use the following expansion.
+#   using _parity_sum, then look for pairs with a common XOR. Otherwise,
+#   use the following expansion.
 # - Each surviving √T term (`o_α = 1`) contributes `(π/4) ⟨α, x⟩ - π/8`, branched
 #   via `e^{i (π/4) b} = (1/2) Σ_{y ∈ {0,1}} (1 + (-1)^y ζ_8) (-1)^{y b}`, which
 #   shifts only the linear vector `v` (by +2 mod 4) without altering `U`.
@@ -24,6 +25,11 @@
 const _ZETA8 = _CIS_PI4[2]               # e^{i π/4}
 const _ONE_PLUS_ZETA8 = 1.0 + _ZETA8
 const _ONE_MINUS_ZETA8 = 1.0 - _ZETA8
+
+# Carry a common power of two through products, paired sectors and auxiliary
+# projections. Only the complete expectation should round to a subnormal.
+# Even 2^h terms of magnitude 2^512 fit in Float64 for every supported h.
+const _PAULI_SCALE = 512
 
 function _build_evaluator(sim::AffinePhaseState{M}) where {M}
     s = sim.state
@@ -112,7 +118,7 @@ function _fit_quadratic(B::Vector{T}, v, U, t) where {T}
     return ok ? p : nothing
 end
 
-function _parity_sum(survs, v, U, k8, ::Type{T}) where {T}
+function _parity_sum(survs, v, U, k8, ::Type{T}, scale_exp::Int = 0) where {T}
     m, t = length(v), length(survs)
     # A pure sign has p=0. Only Bz=r is needed, even for wide registers.
     needs_fit = any(isodd, v) || !all(iszero, U)
@@ -135,10 +141,10 @@ function _parity_sum(survs, v, U, k8, ::Type{T}) where {T}
     residual = [isodd((Int(v[i]) - count_ones(B[i] & p)) ÷ 2) for i in eachindex(B)]
     ok, offset, kernel = _solve_gf2(B, residual, t)
     ok || return 0.0 + 0.0im
-    return _sum_parity_weights(p, offset, kernel, t, k8)
+    return _sum_parity_weights(p, offset, kernel, t, k8, scale_exp)
 end
 
-function _sum_parity_weights(p, offset, kernel::Vector{T}, t, k8) where {T}
+function _sum_parity_weights(p, offset, kernel::Vector{T}, t, k8, scale_exp) where {T}
     # Disjoint relations can be summed independently after fixing the others.
     # This includes a few global checks plus many independent local checks.
     occupied = zero(T)
@@ -157,16 +163,13 @@ function _sum_parity_weights(p, offset, kernel::Vector{T}, t, k8) where {T}
     singles = [j for j in 1:t if !hasbit(occupied, j)]
     angles = [_CIS_PI8[hasbit(p, j) ? 4 : 2] for j in 1:t]
     weight(j, b) = b ? complex(0.0, -imag(angles[j])) : complex(real(angles[j]))
-    # Keep products above the subnormal range until the final rounding.
-    # Each group has magnitude at most one, with at most 2^16 products.
-    scale_exp = 512
     total = 0.0 + 0.0im
     for y in 0:((1 << length(coupled)) - 1)
         z = offset
         for (i, h) in enumerate(coupled)
             isodd(y >> (i - 1)) && (z = z ⊻ h)
         end
-        term = ComplexF64(ldexp(1.0, scale_exp))
+        term = ComplexF64(ldexp(1.0, _PAULI_SCALE))
         for j in singles
             term *= weight(j, hasbit(z, j))
         end
@@ -183,11 +186,38 @@ function _sum_parity_weights(p, offset, kernel::Vector{T}, t, k8) where {T}
     end
     # Absorbing i^parity shifts the constant by +pi/4 for each selected mask.
     phase = _CIS_PI4[mod(k8 + count_ones(p), 8) + 1]
-    return _normalize_sum(phase * total, 2 * scale_exp)
+    return _normalize_sum(phase * total, 2 * (_PAULI_SCALE - scale_exp))
+end
+
+# If translation by a nonzero mask f permutes the odd masks, they occur in
+# pairs (u, u ⊻ f). Their combined factor is 1 on f(x)=1 and exp(-iπ/4)i^u
+# on f(x)=0. Project onto these two sectors with (1 ± (-1)^f)/2.
+function _paired_parity_sum(survs, v, U, k8, scale_exp::Int = 0)
+    isodd(length(survs)) && return nothing
+    masks = Set(survs)
+    for j in 2:length(survs)
+        f = survs[1] ⊻ survs[j]
+        all(u -> (u ⊻ f) in masks, survs) || continue
+
+        active = BitVector(undef, length(v))
+        function sector(a, B, k, sign)
+            plain = _eval_gauss_z4!(copy(a), copy(B), active, k, _PAULI_SCALE)
+            _add_linear_parity!(a, B, 2, f)
+            signed = _eval_gauss_z4!(a, B, active, k, _PAULI_SCALE)
+            return (plain + sign * signed) / 2
+        end
+        one = sector(copy(v), copy(U), k8, -1)
+        for u in survs
+            isless(u, u ⊻ f) && _add_linear_parity!(v, U, 1, u)
+        end
+        total = one + sector(v, U, k8 - length(survs) ÷ 2, 1)
+        return _normalize_sum(total, 2 * (_PAULI_SCALE - scale_exp))
+    end
+    return nothing
 end
 
 function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::BitVector,
-                     n_y::Int, fh_sign::Int)::Float64 where {M}
+                     n_y::Int, fh_sign::Int, scale_exp::Int = 0)::Float64 where {M}
     # Solve A a' = a on the m pivot rows, then verify consistency on non-pivot rows.
     ap = zero(M)
     @inbounds for j in 1:ev.m
@@ -211,7 +241,7 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
     # Pure Z-type observable (a' = 0): phases cancel identically and
     # 2^{-m} Σ_x (-1)^{⟨u, x⟩ ⊕ b_c} = (-1)^{b_c} · 1[u = 0].
     if iszero(ap)
-        return iszero(u) ? Float64(fh_sign * (bc ? -1 : 1)) : 0.0
+        return iszero(u) ? ldexp(Float64(fh_sign * (bc ? -1 : 1)), scale_exp) : 0.0
     end
 
     # Assemble the Z_4 quadratic form `(v, U, k8)` over the `m` free variables.
@@ -241,7 +271,16 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
     teff = length(survs)
     # Try the parity sum before the fallback's integer index guard.
     if teff >= 8
-        result = _parity_sum(survs, v, U, k8, mask_type(teff))
+        result = _parity_sum(survs, v, U, k8, mask_type(teff), scale_exp)
+        if result === nothing
+            # A bit appearing only in (-1)^x averages to zero. This also
+            # removes auxiliary X terms that cannot affect the observable.
+            covered = reduce(|, survs)
+            for i in eachindex(v)
+                v[i] == 2 && iszero(U[i]) && !hasbit(covered, i) && return 0.0
+            end
+            result = _paired_parity_sum(survs, v, U, k8, scale_exp)
+        end
         if result !== nothing
             return Float64(fh_sign) * _real_ipow(n_y, result) + 0.0
         end
@@ -249,7 +288,7 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
 
     active = BitVector(undef, ev.m)
     if isempty(survs)
-        raw = _eval_gauss_z4!(v, U, active, k8)
+        raw = _eval_gauss_z4!(v, U, active, k8, scale_exp)
     else
         teff < Sys.WORD_SIZE - 1 ||
             error("too many surviving sqrt(T) terms ($teff) for the fallback: explicit branching would require 2^$teff Gauss sums")
@@ -282,10 +321,29 @@ function _eval_pauli(ev::_SingleBranchEvaluator{M}, x_bits::BitVector, z_bits::B
                 acc += fac * _CIS_PI4[phase8 + 1]
             end
         end
-        raw = _normalize_sum(_CIS_PI8[mod(-teff, 16) + 1] * acc, scale + 2 * teff)
+        raw = _normalize_sum(_CIS_PI8[mod(-teff, 16) + 1] * acc, scale + 2 * (teff - scale_exp))
     end
 
     return Float64(fh_sign) * _real_ipow(n_y, raw) + 0.0
+end
+
+# Each auxiliary |+⟩ projection contributes (I+X)/2 to the probability.
+# Its success probability is 1/2, so the normalized expectation is the
+# sum over all auxiliary X subsets, with no additional factor.
+function _eval_pauli(ev::_PostselectedEvaluator, x_bits::BitVector, z_bits::BitVector,
+                     n_y::Int, fh_sign::Int)
+    lifted = _get_evaluator(ev.lifted)
+    h = lifted.n - ev.n
+    x = vcat(x_bits, falses(h))
+    z = vcat(z_bits, falses(h))
+    total = 0.0
+    for subset in 0:((1 << h) - 1)
+        for j in 1:h
+            x[ev.n + j] = isodd(subset >> (j - 1))
+        end
+        total += _eval_pauli(lifted, x, z, n_y, fh_sign, _PAULI_SCALE)
+    end
+    return total * ldexp(1.0, -_PAULI_SCALE)
 end
 
 function _eval_pauli(ev::_BranchSumEvaluator, x_bits::BitVector, z_bits::BitVector,
@@ -368,10 +426,11 @@ multiplications.
 
 For a single-branch ([`AffinePhaseState`](@ref)) state, expectations are evaluated
 using parity relations or Gauss sums with a cached affine factorization.
-Neither calculation materialises a statevector.  For a multi-branch
-([`BranchSumState`](@ref)) state, the pre-`final_h` sparse branch-sum statevector
-is built and cached on first expectation call (subject to the same size guards as
-[`statevector`](@ref)).
+Neither calculation materialises a statevector. For a [`BranchSumState`](@ref)
+with `h` internal Hadamards, the evaluator normally caches the sparse sum before
+`final_h`. If the register exceeds the index limit or the branches together
+cover more than `2^24` distinct basis states before interference, it sums
+`2^h` single-branch Pauli expectations using auxiliary qubits.
 """
 function expect(sim::AbstractPhasePolyState, pauli::AbstractString)
     n = sim.n

@@ -154,8 +154,9 @@ function _gauss_z4_exact!(v::Vector{UInt8}, U::Vector{M},
 end
 
 @inline function _eval_gauss_z4!(v::Vector{UInt8}, U::Vector{M},
-                                 active::BitVector, phase8_init::Int = 0) where {M}
+                                 active::BitVector, phase8_init::Int = 0,
+                                 scale_exp::Int = 0) where {M}
     nonzero, half_pow2, phase8 = _gauss_z4_exact!(v, U, active, phase8_init)
     nonzero || return ComplexF64(0.0)
-    return _normalize_sum(@inbounds(_CIS_PI4[phase8 + 1]), half_pow2)
+    return _normalize_sum(@inbounds(_CIS_PI4[phase8 + 1]), half_pow2 - 2 * scale_exp)
 end

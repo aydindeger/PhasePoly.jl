@@ -53,8 +53,10 @@ inversion. For level-4 phases, the surviving parities depend on the observable.
 Both functions perform the [parity calculation](@ref parity-example) for each eligible
 query using these cached tables.
 
-For a [`BranchSumState`](@ref) (when mid-circuit `H` gates are present), the first expectation
-call materialises and caches the pre-`final_h` sparse branch-sum statevector.
+For a [`BranchSumState`](@ref), the evaluator normally caches the sparse sum before
+`final_h`. When the register or the union of branch supports exceeds its size limit, it
+caches the affine factorization of the circuit with auxiliary qubits described
+under [Hadamard Layers & Level-4 Phases](@ref).
 
 ## Single-Qubit Expectations (`single_qubit_expectations`)
 

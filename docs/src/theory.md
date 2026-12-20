@@ -228,7 +228,7 @@ e^{i\pi(k_8+\sum_j p_j)/4}
 \end{cases}
 ```
 
-If the first system has no solution, the evaluator uses the Gauss sum expansion
+If the first system has no solution, the evaluator tries the shared parity calculation
 below. If the first system is solved but ``Bz=r`` has no solution, the expectation
 is zero. Otherwise the solutions are one offset plus combinations of a basis of
 ``\ker B``. Each basis vector toggles a group of factors whose parity masks XOR to zero.
@@ -241,6 +241,28 @@ after the binary solves. The greedy grouping depends on the basis. It need
 not minimize ``g``. The identity is exact and the implementation evaluates
 products and sums in `ComplexF64`. See [the example](@ref parity-example) for
 the selection heuristics and the limits on explicit enumeration.
+
+### [Conditioning on a shared parity](@id shared-parity)
+
+If the binary method cannot finish, try pairing the surviving masks. A partner
+of the first mask determines a candidate nonzero XOR ``f``. Testing each candidate
+against a hash set takes at most ``O(t^2)`` membership checks. For a valid pairing,
+write ``b=\langle u,y\rangle`` and ``s=\langle f,y\rangle``. The two odd factors give
+
+```math
+e^{i\pi[b+(b\oplus s)-1]/4} =
+\begin{cases}
+e^{-i\pi/4} i^b & s=0,\\
+1 & s=1.
+\end{cases}
+```
+
+On either sector the remaining phase is quadratic over ``\mathbb Z_4``.
+Let ``G_s`` average the sector's phase over **all** inputs, and ``G_s^f`` average
+the same phase multiplied by ``(-1)^{\langle f,y\rangle}``. Projecting onto each
+sector gives ``(G_0+G_0^f+G_1-G_1^f)/2``. The sign only changes the linear
+coefficients by ``2f``, so all four terms use the same Gauss sum routine.
+The result holds for any other quadratic phase and any dependencies among pairs.
 
 ### Explicit Gauss sum expansion
 

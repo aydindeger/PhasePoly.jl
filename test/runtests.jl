@@ -580,6 +580,52 @@ end
         push!(gates, (:T, [1]))
         @test_throws ErrorException expect(simulate(prep, gates), (:X, 1))
 
+        # With an internal H, the auxiliary-X term for I or X₁ has
+        # an isolated sign. Z₁ still asks for the original hard X₁ query.
+        wide_h = simulate(prep, vcat(gates, [(:H, [1])]))
+        @test expect(wide_h, "I"^65) == 1.0
+        @test expect(wide_h, (:X, 1)) == 0.0
+        @test_throws ErrorException expect(wide_h, (:Z, 1))
+
+        # All 64 pairs share f=x65. If f=0 the phases cancel, otherwise
+        # each X contributes cos(π/4). A mid-H can bias f without changing
+        # the pairing. Inserting Z on f reverses the second contribution.
+        pairs = Tuple{Symbol,Vector{Int}}[]
+        for q in 1:64
+            append!(pairs, [(:rT,[q]), (:CX,[65,q]), (:rTdg,[q]), (:CX,[65,q])])
+        end
+        for biased in (false, true)
+            body = biased ? vcat([(:T,[65]), (:H,[65]), (:S,[65])], pairs) : pairs
+            p0 = biased ? cospi(1/8)^2 : 0.5
+            sim = simulate(prep, body)
+            @test expect(sim, "X"^64 * "I") ≈ p0 + (1-p0)*2.0^-32 atol=1e-14
+            @test expect(sim, "X"^64 * "Z") ≈ p0 - (1-p0)*2.0^-32 atol=1e-14
+        end
+
+        # A two-bit shared parity and a T outside the span of the odd masks
+        # force the paired calculation even at a size we can check densely.
+        prep = [(:H, q) for q in 1:7]
+        body = [(:T, [7])]
+        for q in 1:4
+            append!(body, [(:rT,[q]), (:CX,[5,q]), (:CX,[6,q]), (:rTdg,[q]),
+                           (:CX,[6,q]), (:CX,[5,q])])
+        end
+        sim = simulate(prep, body)
+        ref = dense_statevector(7, combined_program(prep, body))
+        for P in ("XXXXIIX", "YXXYZZX", "XXXXIIY", "XXYYIIY")
+            @test expect(sim, P) ≈ dense_expect(ref, P) atol=1e-13
+        end
+
+        # Four pairs give (1 + 1/4)/2. The T spectators multiply this by
+        # 2^-1074, so rounding the two sectors separately would lose the sum.
+        tiny_pairs = Tuple{Symbol,Vector{Int}}[]
+        for q in 1:4
+            append!(tiny_pairs, [(:rT,[q]), (:CX,[5,q]), (:rTdg,[q]), (:CX,[5,q])])
+        end
+        append!(tiny_pairs, [(:T,[q]) for q in 6:2153])
+        tiny = simulate([(:H,q) for q in 1:2153], tiny_pairs)
+        @test expect(tiny, "XXXXI" * "X"^2148) == nextfloat(0.0)
+
         # An affine sign, a negative angle and a final Hadamard. Adding CS
         # with just one end flipped introduces a cross term outside the span.
         prep = [(:H, i) for i in 1:9]
@@ -728,6 +774,44 @@ end
     end
 
     @testset "mid-circuit Hadamard (branching)" begin
+        # Two branches with 2^24 entries each. A fresh wire doubles their
+        # combined support, while an H on a prepared wire leaves it unchanged.
+        prep24 = [(:H, q) for q in 1:24]
+        disjoint = simulate(prep24, [(:H, 25)])
+        overlap = simulate(prep24, [(:H, 1)]; n=25)
+        @test disjoint._eval[] isa PhasePoly._PostselectedEvaluator &&
+              expect(disjoint, (:X, 25)) == 1.0
+        @test overlap._eval[] === nothing
+        @test_throws ErrorException statevector(disjoint; max_nonzeros=16)
+
+        # On the first wire H,T,H,T,H,T gives ⟨Y⟩ = 1/2 + 1/√8.
+        # After the T spectators, each auxiliary contribution rounds to
+        # zero on its own, but the complete sum is still representable.
+        body = [(:T, q) for q in 1:2149]
+        append!(body, [(:H, 1), (:T, 1), (:H, 1), (:T, 1)])
+        tiny = simulate([(:H, q) for q in 1:2149], body)
+        @test expect(tiny, "Y" * "X"^2148) == nextfloat(0.0)
+
+        # Pad an entangled two-H circuit to exceed each sparse limit
+        # independently. Compare the projected auxiliary qubits with dense H.
+        local_prep = [(:H, 1), (:T, 1)]
+        body = [(:CX,[1,2]), (:H,[1]), (:CS,[1,2]), (:H,[2]), (:CX,[2,1])]
+        ref = dense_statevector(2, combined_program(local_prep, body, [2]))
+        for (n, extras) in ((65, 3:2), (26, 3:26))
+            prep = [(:H, 1)]
+            append!(prep, [(:H, q) for q in extras])
+            push!(prep, (:T, 1))
+            wide = simulate(prep, body; n=n, final_h=[2])
+            for a in "IXYZ", b in "IXYZ"
+                P = string(a, b)
+                @test expect(wide, P * "I"^(n-2)) ≈ dense_expect(ref, P) atol=1e-13
+            end
+            sq = single_qubit_expectations(wide)
+            @test length(sq.X) == n
+            @test sq.Y[2] ≈ dense_expect(ref, "IY") atol=1e-13
+            @test sq.X[3] ≈ (isempty(extras) ? 0.0 : 1.0) atol=1e-13
+        end
+
         psi     = [("H", [1])]
         circuit = [("CX", [1, 2]), ("T", [2]), ("H", [2]), ("CZ", [1, 2]), ("H", [1]), ("S", [2])]
         sim = simulate(psi, circuit)

@@ -86,10 +86,30 @@ sim     = simulate(psi, circuit)
 
 - Because branch count scales as ``2^h``, `simulate` enforces `max_h = 12` by default; pass
   `max_h = ...` to override.
-- For [`BranchSumState`](@ref), `expect` and `single_qubit_expectations` cache the sparse
-  statevector before `final_h`. This requires ``n \leq 62`` on a 64-bit system and enforces
-  the default limit of ``2^{24}`` stored entries throughout construction. The `max_nonzeros`
-  keyword on `statevector` applies only to that call. `amplitude` sums each branch independently.
+- For [`BranchSumState`](@ref), `expect` and `single_qubit_expectations` normally cache
+  the sparse statevector before `final_h`, with a limit of ``2^{24}`` entries throughout
+  construction. The `max_nonzeros` keyword on `statevector` applies only to that call.
+  `amplitude` sums each branch independently.
+
+When ``n>62`` on a 64-bit system or the branches together cover more than
+``2^{24}`` distinct basis states before interference, expectations use a
+monomial circuit with one fresh plus qubit per internal Hadamard.
+For one such gate, apply CZ between the data and auxiliary qubits, then SWAP.
+Projecting the auxiliary onto plus at readout gives the matrix element
+``(-1)^{xy}/2=H_{yx}/\sqrt{2}`` from input bit ``x`` to output bit ``y``.
+The success probability is therefore one half. Expanding the projector
+``(I+X)/2`` and dividing by this probability gives the sum of the two Pauli
+expectations with auxiliary operators `I` and `X`. For ``h`` internal Hadamards
+the sum has ``2^h`` terms, each subject to the single-branch cost below.
+
+The evaluator can check the combined support without enumerating it. Varying
+the initial bits and auxiliary bits reaches every output string of every
+branch. If the data rows of this affine map have binary rank ``r``, their
+image contains ``2^r`` strings. For example, with 24 prepared plus qubits,
+an internal Hadamard on a fresh qubit gives two disjoint supports of size
+``2^{24}``. Their union has ``2^{25}`` strings. Acting on an existing plus
+qubit gives two overlapping supports with just ``2^{24}`` distinct strings.
+Interference can further reduce the final support.
 
 ## Level-4 Phases (`√T` Rung)
 
@@ -154,7 +174,7 @@ value = expect(simulate(prep, gates), "X"^60)
 (computed=value, predicted=0.75^20)
 ```
 
-### When explicit branching is used
+### Shared parities and explicit branching
 
 For ``t\geq 8`` the evaluator tries the binary solves described in
 [the derivation](@ref parity-sum). A phase that contributes only a sign needs
@@ -162,8 +182,28 @@ just the second solve. The memory estimate then uses ``m`` equations. When a
 quadratic fit is needed, the estimate allows for ``m(m+1)/2`` equations.
 The evaluator skips the solves if the estimated payload of the equation and
 kernel masks exceeds 32 MiB. Total memory also includes solver temporaries.
-If the quadratic phase cannot be fitted, or more than 16 coupled relations remain,
-the evaluator uses the original expansion into ``2^t`` Gauss sums. Smaller queries
+
+When the binary method fails or exceeds its limits, a free bit appearing only
+as a sign ``(-1)^{x_i}`` makes the expectation zero because the two values
+of that bit cancel. Otherwise the evaluator looks for a
+nonzero mask ``f`` such that every surviving mask ``u`` has a partner ``u\oplus f``.
+The pairs need not be independent. For instance, the following 128 masks share
+the last bit. If that bit is zero, every phase cancels. Otherwise each data
+qubit acquires a T phase up to a constant, giving a factor ``1/\sqrt{2}`` per X.
+
+```@example lvl4
+prep = [(:H, q) for q in 1:65]
+pairs = Tuple{Symbol,Vector{Int}}[]
+for q in 1:64
+    append!(pairs, [(:rT, [q]), (:CX, [65,q]), (:rTdg, [q]), (:CX, [65,q])])
+end
+value = expect(simulate(prep, pairs), "X"^64 * "I")
+@assert isapprox(value, (1 + 2.0^-32) / 2; atol=1e-14)
+value
+```
+
+The [shared parity calculation](@ref shared-parity) uses four Gauss sums.
+If no pairing exists the original expansion takes ``2^t`` Gauss sums. Queries
 with ``t<8`` use that expansion directly. The expansion requires ``t<63`` on a
 64-bit system and can become expensive well before this limit.
 

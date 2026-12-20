@@ -96,7 +96,7 @@ branch. Its first query also builds the affine factorization and phase tables in
 |:----------|:-----|:----------------------|
 | Pauli expectation `⟨P⟩` (level-3 phases) | `O((n + m² + L m) W)` per cached query | *(none)* |
 | Pure `Z`-type Pauli after conjugating by `final_h` | `O(n W)` cached parity check | *(none)* |
-| Pauli expectation `⟨P⟩` (level-4 `√T` present) | Binary solves and `2^g` products, or `2^t` Gauss sums | `g` coupled relations, or `t` surviving parities |
+| Pauli expectation `⟨P⟩` (level-4 `√T` present) | Binary solves and `2^g` products, four Gauss sums for paired masks, or `2^t` Gauss sums | `g` coupled relations, or `t` surviving parities |
 | Sparse `statevector` | `2^m` per branch before `final_h`; sparse butterfly per `final_h` qubit | `m` = odd leading-`H` count |
 | Single `amplitude` `⟨w\|ψ⟩` | Solve the GF(2) constraints, then sum `2^k` terms per feasible branch | `k = m − rank(pinning)` |
 | Trailing `final_h` layer | Pauli conjugation (`X ↔ Z`, `Y ↦ −Y`) | *(none)* |
@@ -106,14 +106,19 @@ For `t ≥ 8`, the evaluator tries to express the quadratic phase using the
 surviving masks. It skips this fit when only a sign remains. A binary solve
 then selects the terms that contribute to the expectation. Only the `g`
 relations left after grouping disjoint supports need explicit enumeration.
-The current heuristics allow up to 16 coupled
-relations and an estimated 32 MiB for raw equation and kernel masks. If the
-fit fails or a limit is exceeded, the fallback can still take exponential time
-and requires `t < 63` on 64-bit systems. See [the worked example](docs/src/manual/hadamards.md).
+The current heuristics allow up to 16 coupled relations and an estimated
+32 MiB for raw equation and kernel masks. If that method fails, the evaluator
+checks whether all surviving masks form pairs `(u, u ⊻ f)` with the same nonzero
+`f`. Conditioning on that shared parity takes four quadratic Gauss sums.
+The remaining fallback can take exponential time and requires `t < 63` on
+64-bit systems. See [the worked example](docs/src/manual/hadamards.md).
 
-With mid-circuit `H` gates, the first expectation query builds a sparse statevector
-before `final_h`. This requires `n ≤ 62` on a 64-bit system and at most `2^24` stored
-entries during construction. Individual `amplitude` queries still work on wider registers.
+With mid-circuit `H` gates, the first expectation query normally caches a sparse
+statevector before `final_h`. If `n > 62` on a 64-bit system or the branches
+together cover more than `2^24` distinct basis states before interference, the
+evaluator uses one auxiliary qubit per internal Hadamard and sums `2^h`
+single-branch Pauli expectations. Each term has the costs above. The original
+limits on materialising `statevector` still apply.
 
 ## Supported Gates
 

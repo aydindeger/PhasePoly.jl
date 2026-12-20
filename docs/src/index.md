@@ -99,7 +99,7 @@ the affine factorization and phase tables in ``O((nm+L)W+n)`` word operations.
 |:----------|:-----------|:----------------------|
 | Pauli expectation ``\langle P \rangle`` (level 3) | ``O((n+m^2+Lm)W)`` per cached query | *(none)* |
 | Pure ``Z``-type Pauli after conjugating by `final_h` | ``O(nW)`` cached parity check | *(none)* |
-| Pauli expectation ``\langle P \rangle`` (level 4 present) | Binary solves and ``2^g`` products, or ``2^t`` Gauss sums | ``g`` coupled relations, or ``t`` surviving parities |
+| Pauli expectation ``\langle P \rangle`` (level 4 present) | Binary solves and ``2^g`` products, four Gauss sums for paired masks, or ``2^t`` Gauss sums | ``g`` coupled relations, or ``t`` surviving parities |
 | Full sparse `statevector` | ``2^m`` per branch before `final_h`; sparse butterfly per `final_h` qubit | ``m`` = odd leading-`H` count |
 | Single `amplitude` ``\langle w \| \psi \rangle`` | Solve the GF(2) constraints, then sum ``2^k`` terms per feasible branch | ``k = m - \operatorname{rank}(\text{pinning})`` |
 | Trailing `final_h` layer | Pauli conjugation (`X ↔ Z`, `Y ↦ -Y`) for expectations | *(none)* |
@@ -109,9 +109,12 @@ For the [parity sum](@ref parity-sum), ``g`` counts the relations left after sel
 set with disjoint supports. The single-branch evaluator chooses the method per observable.
 See [the worked example and limits](@ref parity-example).
 
-With mid-circuit `H` gates, the first expectation query builds a sparse statevector
-before `final_h`. This requires ``n \leq 62`` on a 64-bit system and at most ``2^{24}`` stored
-entries during construction. Individual [`amplitude`](@ref) queries still work on wider registers.
+With mid-circuit `H` gates, the first expectation query normally caches a sparse
+statevector before `final_h`. If ``n>62`` on a 64-bit system or the branches
+together cover more than ``2^{24}`` distinct basis states before interference,
+the evaluator uses one auxiliary qubit per internal Hadamard and sums ``2^h``
+single-branch Pauli expectations. Each term has the costs above. The original
+limits on materialising [`statevector`](@ref) still apply.
 
 ## Where to Go Next
 

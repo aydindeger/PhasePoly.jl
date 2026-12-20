@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         version:
-          - '1.6'   # minimum supported release (matches Project.toml compat)
+          - '1.10'  # minimum supported release (LTS, matches Project.toml compat)
           - '1'     # latest stable release
         os:
           - ubuntu-latest

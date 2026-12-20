@@ -98,6 +98,15 @@ function AffinePhaseState(n::Int, plus::BigInt, final_h::BigInt, final_h_bits::B
     )
 end
 
+struct _PostselectedEvaluator{M}
+    n::Int
+    lifted::AffinePhaseState{M}
+    final_h::BitVector
+    has_final_h::Bool
+end
+
+const _BranchEvaluator = Union{_BranchSumEvaluator,_PostselectedEvaluator}
+
 """
     BranchSumState{M} <: AbstractPhasePolyState
 
@@ -113,7 +122,7 @@ struct BranchSumState{M} <: AbstractPhasePolyState
     free_qubits::Vector{Int}
     branches::Vector{MonomialState{M}}
     coeff::Float64
-    _eval::Base.RefValue{Union{Nothing,_BranchSumEvaluator}}
+    _eval::Base.RefValue{Union{Nothing,_BranchEvaluator}}
     _lock::ReentrantLock
 end
 
@@ -122,7 +131,7 @@ function BranchSumState(n::Int, plus::BigInt, final_h::BigInt, final_h_bits::Bit
                         coeff::Float64) where {M}
     return BranchSumState{M}(
         n, plus, final_h, final_h_bits, free_qubits, branches, coeff,
-        Ref{Union{Nothing,_BranchSumEvaluator}}(nothing),
+        Ref{Union{Nothing,_BranchEvaluator}}(nothing),
         ReentrantLock(),
     )
 end
