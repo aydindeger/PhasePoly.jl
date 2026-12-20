@@ -105,7 +105,7 @@ the affine factorization and phase tables in ``O((nm+L)W+n)`` word operations.
 | Trailing `final_h` layer | Pauli conjugation (`X ↔ Z`, `Y ↦ -Y`) for expectations | *(none)* |
 | Mid-circuit `H` gates | ``2^h`` monomial branches | ``h`` = mid-circuit `H` count |
 
-For the [parity sum](@ref parity-sum), ``g`` counts the relations left after selecting a
+For the parity sum, ``g`` counts the relations left after selecting a
 set with disjoint supports. The single-branch evaluator chooses the method per observable.
 See [the worked example and limits](@ref parity-example).
 
@@ -125,8 +125,6 @@ limits on materialising [`statevector`](@ref) still apply.
 - **[Hadamard Layers & Level-4 Phases](@ref)**: Using `final_h`, mid-circuit `H`, and
   `rT`/`CT`/`CCS`/`CCCZ` effectively.
 - **[OpenQASM 2.0](@ref manual-qasm)**: Loading and parsing QASM files and strings.
-- **[Mathematical Foundations](@ref)**: Derivations of the canonical phase polynomial,
-  iterative ``\mathbb{Z}_4`` Gauss-sum elimination, and level-4 parity relations.
 - **[Examples](@ref)**: Worked examples including a 65-qubit hypergraph state and the
   `[[8,3,2]]` cube-code logical `CCZ`.
 - **[API Reference](@ref)**: Complete docstrings for all exported types and functions.

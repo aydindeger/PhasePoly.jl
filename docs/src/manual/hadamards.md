@@ -154,7 +154,7 @@ factorization, with ``W=\max(1,\lceil m/64\rceil)`` words per mask.
 
 Consider three independent plus bits. Put a phase ``\theta=\pi/8`` on each bit and
 on their XOR. Flipping all three bits flips all four parities. Their XOR vanishes,
-so in the [Fourier expansion](@ref parity-sum) only the empty selection and the
+so in the Fourier expansion only the empty selection and the
 selection of all four parities survive averaging. Together they give
 ``\cos^4\theta+(-i\sin\theta)^4=3/4``.
 
@@ -176,9 +176,10 @@ value = expect(simulate(prep, gates), "X"^60)
 
 ### Shared parities and explicit branching
 
-For ``t\geq 8`` the evaluator tries the binary solves described in
-[the derivation](@ref parity-sum). A phase that contributes only a sign needs
-just the second solve. The memory estimate then uses ``m`` equations. When a
+For ``t\geq 8`` the evaluator first tries to fit the quadratic phase using
+the surviving parity masks. It then solves a binary linear system to find
+which products contribute to the expectation. If the phase contributes only
+a sign, the evaluator skips the fit and budgets for ``m`` equations. When a
 quadratic fit is needed, the estimate allows for ``m(m+1)/2`` equations.
 The evaluator skips the solves if the estimated payload of the equation and
 kernel masks exceeds 32 MiB. Total memory also includes solver temporaries.
@@ -202,7 +203,7 @@ value = expect(simulate(prep, pairs), "X"^64 * "I")
 value
 ```
 
-The [shared parity calculation](@ref shared-parity) uses four Gauss sums.
+The shared parity calculation uses four Gauss sums.
 If no pairing exists the original expansion takes ``2^t`` Gauss sums. Queries
 with ``t<8`` use that expansion directly. The expansion requires ``t<63`` on a
 64-bit system and can become expensive well before this limit.

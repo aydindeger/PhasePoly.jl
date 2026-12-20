@@ -201,14 +201,13 @@ precision checks and unsupported instructions such as `measure` and `reset`.
 
 ## Documentation
 
-Full guides, mathematical derivations, worked examples, and the complete API reference are
-available in the **[PhasePoly.jl documentation](https://aydindeger.github.io/PhasePoly.jl/dev/)**:
+The **[PhasePoly.jl documentation](https://aydindeger.github.io/PhasePoly.jl/dev/)**
+includes user guides, worked examples and the complete API reference.
 
 - [Circuits & Gates](https://aydindeger.github.io/PhasePoly.jl/dev/manual/circuits/) — gate set, input state preparation, global phases
 - [Observables & Amplitudes](https://aydindeger.github.io/PhasePoly.jl/dev/manual/observables/) — `expect`, `single_qubit_expectations`, `amplitude`, `statevector`
 - [Hadamard Layers & Level-4 Phases](https://aydindeger.github.io/PhasePoly.jl/dev/manual/hadamards/) — `final_h`, mid-circuit `H`, `rT`/`CT`/`CCS`/`CCCZ`
 - [OpenQASM 2.0](https://aydindeger.github.io/PhasePoly.jl/dev/manual/qasm/) — `load_qasm`, `parse_qasm`, angle parser
-- [Mathematical Foundations](https://aydindeger.github.io/PhasePoly.jl/dev/theory/) — canonical phase polynomials, `ℤ₄` Gauss sums and level-4 parity relations
 - [Examples](https://aydindeger.github.io/PhasePoly.jl/dev/examples/) & [API Reference](https://aydindeger.github.io/PhasePoly.jl/dev/api/)
 
 To build the documentation locally:

@@ -30,7 +30,6 @@ makedocs(;
             "Hadamard Layers & Level-4 Phases" => "manual/hadamards.md",
             "OpenQASM 2.0" => "manual/qasm.md",
         ],
-        "Mathematical Foundations" => "theory.md",
         "Examples" => "examples.md",
         "API Reference" => "api.md",
     ],
